@@ -322,7 +322,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
           </div>
           <div>
             <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Conta Contábil</label>
-            <div className="relative">
+            <div className="relative" data-conta-wrapper>
               <button
                 type="button"
                 className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm cursor-pointer flex justify-between items-center outline-none focus:border-primary text-left"
@@ -331,6 +331,10 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
+                    setShowContaDropdown(true);
+                  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
+                    e.preventDefault();
+                    setSearchConta(e.key);
                     setShowContaDropdown(true);
                   }
                 }}
@@ -352,6 +356,34 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                         placeholder="Buscar conta..."
                         value={searchConta}
                         onChange={(e) => setSearchConta(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setShowContaDropdown(false);
+                            setSearchConta('');
+                            (e.currentTarget.closest('[data-conta-wrapper]')?.querySelector('button') as HTMLButtonElement | null)?.focus();
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const q = stripAccents(searchConta).toLowerCase();
+                            const firstMatch = contasContabeis
+                              .filter(c => c.ativo !== false)
+                              .filter(c => matchesAccountType(c, formData.tipo))
+                              .find(c => !q || stripAccents(c.codigo).toLowerCase().includes(q) || stripAccents(c.nome).toLowerCase().includes(q));
+                            if (firstMatch) {
+                              setFormData({ ...formData, conta_contabil_id: firstMatch.id });
+                              try {
+                                localStorage.setItem(GLOBAL_CONTA_KEY, String(firstMatch.id));
+                                localStorage.setItem(
+                                  `cn_default_conta_contabil:${normalizeCompanyKey(formData.empresa)}:${String(formData.tipo || '').toUpperCase()}`,
+                                  String(firstMatch.id)
+                                );
+                              } catch {}
+                            }
+                            setShowContaDropdown(false);
+                            setSearchConta('');
+                            (e.currentTarget.closest('[data-conta-wrapper]')?.querySelector('button') as HTMLButtonElement | null)?.focus();
+                          }
+                        }}
                         className="w-full bg-surface-variant/20 border border-white/10 rounded pl-8 pr-3 py-1.5 text-sm outline-none focus:border-primary"
                         autoFocus
                       />
