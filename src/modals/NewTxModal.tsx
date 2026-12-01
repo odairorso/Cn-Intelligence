@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { motion } from 'motion/react';
 import { Search, ChevronDown } from 'lucide-react';
 import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
-import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents } from '../lib/utils';
+import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, findContaByTypeAhead } from '../lib/utils';
 import { api, apiAuth } from '../api';
 
 interface NewTxModalProps {
@@ -334,8 +334,23 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                     setShowContaDropdown(true);
                   } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
                     e.preventDefault();
-                    setSearchConta(e.key);
-                    setShowContaDropdown(true);
+                    const w = e.currentTarget as HTMLButtonElement & { _taText?: string; _taTimer?: number };
+                    if (w._taTimer) window.clearTimeout(w._taTimer);
+                    const ch = e.key.toLowerCase();
+                    const nextQuery = w._taText === ch ? ch : (w._taText || '') + ch;
+                    w._taText = nextQuery;
+                    w._taTimer = window.setTimeout(() => { w._taText = ''; }, 700);
+                    const match = findContaByTypeAhead(contasContabeis, formData.tipo, nextQuery, formData.conta_contabil_id);
+                    if (match) {
+                      setFormData({ ...formData, conta_contabil_id: match.id });
+                      try {
+                        localStorage.setItem(GLOBAL_CONTA_KEY, String(match.id));
+                        localStorage.setItem(
+                          `cn_default_conta_contabil:${normalizeCompanyKey(formData.empresa)}:${String(formData.tipo || '').toUpperCase()}`,
+                          String(match.id)
+                        );
+                      } catch {}
+                    }
                   }
                 }}
               >

@@ -367,3 +367,40 @@ export const stripAccents = (str: string): string => {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 };
+
+// ─── Type-ahead account selector (native select style) ────────────────────────
+export const findContaByTypeAhead = (
+  contas: ContaContabil[],
+  tipo: 'RECEITA' | 'DESPESA',
+  query: string,
+  currentId?: number,
+): ContaContabil | undefined => {
+  const q = stripAccents(query).toLowerCase().trim();
+  if (!q) return undefined;
+
+  const eligible = contas
+    .filter((c) => c.ativo !== false && matchesAccountType(c, tipo))
+    .sort((a, b) => stripAccents(a.nome).localeCompare(stripAccents(b.nome)));
+
+  const startsWithMatches = eligible.filter(
+    (c) =>
+      stripAccents(c.nome).toLowerCase().startsWith(q) ||
+      stripAccents(c.codigo).toLowerCase().startsWith(q),
+  );
+
+  if (startsWithMatches.length > 0) {
+    if (q.length === 1 && currentId !== undefined) {
+      const idx = startsWithMatches.findIndex((c) => c.id === currentId);
+      if (idx !== -1) {
+        return startsWithMatches[(idx + 1) % startsWithMatches.length];
+      }
+    }
+    return startsWithMatches[0];
+  }
+
+  return eligible.find(
+    (c) =>
+      stripAccents(c.nome).toLowerCase().includes(q) ||
+      stripAccents(c.codigo).toLowerCase().includes(q),
+  );
+};

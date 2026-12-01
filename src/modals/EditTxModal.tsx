@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { Search, ChevronDown, Layers, RotateCcw } from 'lucide-react';
 import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
-import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, formatBRL } from '../lib/utils';
+import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, formatBRL, findContaByTypeAhead } from '../lib/utils';
 import { api } from '../api';
 
 const parseNumeroBoleto = (num?: string) => {
@@ -323,8 +323,19 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                       setShowContaDropdown(true);
                     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
                       e.preventDefault();
-                      setSearchConta(e.key);
-                      setShowContaDropdown(true);
+                      const w = e.currentTarget as HTMLButtonElement & { _taText?: string; _taTimer?: number };
+                      if (w._taTimer) window.clearTimeout(w._taTimer);
+                      const ch = e.key.toLowerCase();
+                      const nextQuery = w._taText === ch ? ch : (w._taText || '') + ch;
+                      w._taText = nextQuery;
+                      w._taTimer = window.setTimeout(() => { w._taText = ''; }, 700);
+                      const match = findContaByTypeAhead(contasContabeis, formData.tipo, nextQuery, formData.conta_contabil_id);
+                      if (match) {
+                        setFormData({ ...formData, conta_contabil_id: match.id });
+                        try {
+                          localStorage.setItem(getDefaultContaKey(formData.empresa, formData.tipo), String(match.id));
+                        } catch { }
+                      }
                     }
                   }}
                 >
