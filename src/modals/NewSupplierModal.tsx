@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { api } from '../api';
 import { Supplier } from '../types';
-import { formatCnpjCpf } from '../lib/utils';
+import { formatCnpjCpf, normalizeSupplierName } from '../lib/utils';
 
 interface NewSupplierModalProps {
+  suppliers?: Supplier[];
   setShowNewSupplierModal: (show: boolean) => void;
   onSuccess: () => void;
 }
 
-const NewSupplierModal = ({ setShowNewSupplierModal, onSuccess }: NewSupplierModalProps) => {
+const NewSupplierModal = ({ suppliers = [], setShowNewSupplierModal, onSuccess }: NewSupplierModalProps) => {
 
 
 
@@ -25,8 +26,35 @@ const NewSupplierModal = ({ setShowNewSupplierModal, onSuccess }: NewSupplierMod
     observacoes: ''
   });
 
+  const duplicateSupplier = useMemo(() => {
+    const normName = normalizeSupplierName(formData.nome);
+    const cnpjDigits = formData.cnpj.replace(/\D/g, '');
+    return suppliers.find((s) => {
+      if (cnpjDigits.length >= 11 && (s.cnpj || '').replace(/\D/g, '') === cnpjDigits) {
+        return true;
+      }
+      if (normName.length >= 2 && normalizeSupplierName(s.nome) === normName) {
+        return true;
+      }
+      return false;
+    });
+  }, [suppliers, formData.nome, formData.cnpj]);
+
+  const similarSuppliers = useMemo(() => {
+    if (duplicateSupplier) return [];
+    const normName = normalizeSupplierName(formData.nome);
+    if (normName.length < 3) return [];
+    return suppliers
+      .filter((s) => normalizeSupplierName(s.nome).includes(normName))
+      .slice(0, 4);
+  }, [suppliers, formData.nome, duplicateSupplier]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (duplicateSupplier) {
+      alert(`Este fornecedor já está cadastrado: ${duplicateSupplier.nome}${duplicateSupplier.cnpj ? ` (${duplicateSupplier.cnpj})` : ''}`);
+      return;
+    }
 
     try {
       const newSupplier = {
@@ -143,6 +171,28 @@ const NewSupplierModal = ({ setShowNewSupplierModal, onSuccess }: NewSupplierMod
             />
           </div>
 
+          {(duplicateSupplier || similarSuppliers.length > 0) && (
+            <div className={`p-3 rounded-lg border text-xs ${
+              duplicateSupplier
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                : 'bg-blue-500/10 border-blue-500/30 text-blue-200'
+            }`}>
+              {duplicateSupplier ? (
+                <p className="font-bold">
+                  Fornecedor já cadastrado: {duplicateSupplier.nome}
+                  {duplicateSupplier.cnpj ? ` (${duplicateSupplier.cnpj})` : ''}
+                </p>
+              ) : (
+                <div>
+                  <p className="font-bold mb-1">Fornecedores parecidos já cadastrados:</p>
+                  <p className="text-on-surface-variant">
+                    {similarSuppliers.map((s) => s.nome).join(' • ')}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex gap-3 pt-4">
             <button
               type="button"
@@ -153,7 +203,8 @@ const NewSupplierModal = ({ setShowNewSupplierModal, onSuccess }: NewSupplierMod
             </button>
             <button
               type="submit"
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition-all"
+              disabled={Boolean(duplicateSupplier)}
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Cadastrar Fornecedor
             </button>

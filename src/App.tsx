@@ -2446,6 +2446,7 @@ export default function App() {
 
       {showNewSupplierModal && (
         <NewSupplierModal
+          suppliers={safeSuppliers}
           setShowNewSupplierModal={setShowNewSupplierModal}
           onSuccess={() => {
             fetchSuppliers(true);

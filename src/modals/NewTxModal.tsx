@@ -213,6 +213,27 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                     setSearchSupplier(e.target.value);
                   }}
                   onFocus={() => setSearchSupplier(formData.fornecedor)}
+                  onBlur={() => {
+                    window.setTimeout(() => {
+                      const norm = normalizeSupplierName(formData.fornecedor);
+                      if (norm) {
+                        const exact = suppliers.find(s => normalizeSupplierName(s.nome) === norm);
+                        if (exact && exact.nome !== formData.fornecedor) {
+                          setFormData(prev => ({ ...prev, fornecedor: exact.nome }));
+                        }
+                      }
+                      setSearchSupplier('');
+                    }, 150);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && searchSupplier && filteredSuppliers.length > 0) {
+                      e.preventDefault();
+                      setFormData({ ...formData, fornecedor: filteredSuppliers[0].nome });
+                      setSearchSupplier('');
+                    } else if (e.key === 'Escape') {
+                      setSearchSupplier('');
+                    }
+                  }}
                 />
                 {searchSupplier && (
                   <div className="absolute z-[110] w-full mt-1 bg-[#161b2a] border border-white/10 rounded-lg shadow-xl max-h-60 overflow-y-auto">
