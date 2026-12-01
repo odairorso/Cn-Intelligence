@@ -323,10 +323,17 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
           <div>
             <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Conta Contábil</label>
             <div className="relative">
-              <div
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm cursor-pointer flex justify-between items-center"
+              <button
+                type="button"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm cursor-pointer flex justify-between items-center outline-none focus:border-primary text-left"
                 style={{ backgroundColor: '#161b2a' }}
                 onClick={() => setShowContaDropdown(!showContaDropdown)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setShowContaDropdown(true);
+                  }
+                }}
               >
                 <span className={formData.conta_contabil_id ? 'text-on-surface' : 'text-on-surface-variant'}>
                   {formData.conta_contabil_id
@@ -334,7 +341,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                     : 'Selecione a conta'}
                 </span>
                 <ChevronDown size={14} className="text-on-surface-variant" />
-              </div>
+              </button>
               {showContaDropdown && (
                 <div className="absolute z-50 w-full mt-1 bg-[#161b2a] border border-white/10 rounded-lg shadow-xl max-h-60 overflow-hidden">
                   <div className="p-2 border-b border-white/10">
