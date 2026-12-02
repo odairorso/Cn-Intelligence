@@ -335,122 +335,93 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
   const flow30 = attentionData.flowWindows.find((item) => item.days === 30);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-6">
+      {/* Seletor de Período em barra segmentada */}
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-surface border border-white/10">
         {periodos.map((p) => (
           <button
             key={p}
             onClick={() => setPeriodoFilter(p)}
             className={cn(
-              "px-3 py-1.5 rounded-sm text-xs font-bold transition-all border",
+              "px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors duration-150",
               periodoFilter === p
-                ? "bg-primary text-background border-primary"
-                : "bg-surface-variant/40 text-on-surface-variant border-surface-variant hover:border-primary/40 hover:text-on-surface"
+                ? "bg-primary text-white shadow-sm"
+                : "text-on-surface-variant hover:text-on-surface hover:bg-white/5"
             )}
           >
-            {p}
+            {p === 'TODOS' ? 'Todos os períodos' : p}
           </button>
         ))}
       </div>
 
+      {/* Painel Executivo Consolidado */}
       <motion.section
-        initial={{ opacity: 0, y: 16 }}
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35 }}
-        className="relative overflow-hidden rounded-lg border border-primary/25 bg-surface p-5 shadow-[0_16px_60px_-36px_rgba(59,130,246,0.95)]"
+        transition={{ duration: 0.25 }}
+        className="relative overflow-hidden rounded-2xl border border-primary/25 bg-surface p-6 shadow-[0_18px_50px_-32px_rgba(59,130,246,0.75)]"
       >
         <div className="absolute inset-y-0 left-0 w-1.5 bg-primary" />
-        <div className="absolute inset-0 bg-[linear-gradient(110deg,rgba(59,130,246,0.16),rgba(16,185,129,0.06)_42%,rgba(245,158,11,0.08))]" />
-        <div className="relative grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_2fr] xl:items-center">
+        <div className="absolute inset-0 bg-[linear-gradient(115deg,rgba(59,130,246,0.14),rgba(16,185,129,0.05)_48%,transparent)] pointer-events-none" />
+        <div className="relative grid grid-cols-1 gap-6 xl:grid-cols-[1.2fr_2fr] xl:items-center">
           <div>
-            <p className="text-[10px] font-black uppercase tracking-[0.24em] text-primary/80">Painel financeiro</p>
-            <h3 className="mt-2 text-3xl font-black leading-tight text-on-surface md:text-4xl font-headline">
+            <p className="text-xs font-semibold text-primary">Volume financeiro consolidado</p>
+            <h3 className="mt-1.5 text-3xl font-extrabold tracking-tight text-on-surface md:text-4xl font-headline">
               {formatBRL(filteredStats.total)}
             </h3>
-            <p className="mt-2 max-w-xl text-xs font-medium text-on-surface-variant">
-              Visão consolidada dos lançamentos carregados, qualidade operacional e pressão de vencimentos.
+            <p className="mt-2 text-xs text-on-surface-variant">
+              {registrosTotal.toLocaleString('pt-BR')} lançamentos no período selecionado
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[
-              { label: 'Saúde', value: `${healthScore}%`, desc: healthLabel, color: healthColor },
-              { label: 'Em aberto', value: filteredStats.pendentes, desc: 'pendentes', color: '#f59e0b' },
-              { label: 'Vencidos', value: filteredStats.vencidos, desc: 'corrigir agora', color: '#ef4444' },
-              { label: '30 dias', value: formatBRL(flow30?.saldo || 0), desc: 'saldo previsto', color: (flow30?.saldo || 0) >= 0 ? '#10b981' : '#ef4444' },
+              { label: 'Receitas', value: formatBRL(filteredStats.receitas || 0), desc: 'entradas', color: '#10b981' },
+              { label: 'Despesas', value: formatBRL(filteredStats.despesas || 0), desc: 'saídas', color: '#ef4444' },
+              { label: 'Previsão 30 dias', value: formatBRL(flow30?.saldo || 0), desc: 'saldo projetado', color: (flow30?.saldo || 0) >= 0 ? '#10b981' : '#ef4444' },
+              { label: 'Saúde do caixa', value: `${healthScore}%`, desc: healthLabel, color: healthColor },
             ].map((item) => (
-              <div key={item.label} className="rounded-lg border border-white/10 bg-background/45 p-4">
-                <p className="text-[10px] font-black uppercase tracking-widest text-on-surface-variant/60">{item.label}</p>
-                <p className="mt-2 text-xl font-black leading-tight" style={{ color: item.color }}>{item.value}</p>
-                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant/55">{item.desc}</p>
+              <div key={item.label} className="rounded-xl border border-white/10 bg-background/50 p-4">
+                <p className="text-xs font-medium text-on-surface-variant">{item.label}</p>
+                <p className="mt-1.5 text-lg font-extrabold leading-tight font-headline" style={{ color: item.color }}>{item.value}</p>
+                <p className="mt-1 text-xs text-on-surface-variant/75">{item.desc}</p>
               </div>
             ))}
           </div>
         </div>
       </motion.section>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        {[
-          { label: 'VALOR TOTAL', value: filteredStats.total, format: 'currency' as const, color: '#3b82f6', icon: <Banknote size={18} /> },
-          { label: 'REGISTROS', value: registrosTotal, format: 'number' as const, color: '#60a5fa', desc: 'Volume operacional', icon: <ClipboardList size={18} /> },
-          { label: 'PENDENTES', value: filteredStats.pendentes, format: 'number' as const, color: '#f59e0b', desc: 'Aguardando', icon: <Calendar size={18} /> },
-          { label: 'PAGOS', value: filteredStats.pagos, format: 'number' as const, color: '#10b981', desc: 'Liquidados', icon: <CheckCircle size={18} /> },
-          { label: 'VENCIDOS', value: filteredStats.vencidos, format: 'number' as const, color: '#ef4444', desc: 'Ação necessária', icon: <AlertTriangle size={18} /> },
-          { label: 'SAÚDE', value: healthScore, format: 'number' as const, color: healthColor, desc: healthLabel, suffix: '%', icon: <PieChartIcon size={18} /> },
-        ].map((kpi, i) => (
-          <motion.div
-            key={kpi.label}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.07 }}
-            className="relative overflow-hidden glass-card p-4 pl-5 group hover:border-primary/40 transition-all duration-300"
-          >
-            <div className="absolute inset-y-0 left-0 w-1" style={{ backgroundColor: kpi.color }} />
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <p className="text-[9px] font-black uppercase tracking-[0.2em] text-on-surface-variant/60">{kpi.label}</p>
-              <span className="flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-background/60" style={{ color: kpi.color }}>
-                {kpi.icon}
-              </span>
-            </div>
-            <h3 className="text-lg xl:text-[1.35rem] font-black font-headline text-on-surface group-hover:text-primary transition-colors leading-tight">
-              <AnimatedNumber value={kpi.value} format={kpi.format} duration={900} />
-              {kpi.suffix}
-            </h3>
-            {kpi.desc && <p className="text-[9px] text-on-surface-variant/50 mt-1 font-medium">{kpi.desc}</p>}
-          </motion.div>
-        ))}
-      </div>
-
+      {/* Status dos Lançamentos (Pagos, Pendentes, Vencidos) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {[
-          { label: 'Pagos', value: filteredStats.pagos, percent: pagosPercent, color: 'success', icon: <CheckCircle size={20} className="text-success" />, delay: 0.2 },
-          { label: 'Pendentes', value: filteredStats.pendentes, percent: pendentesPercent, color: 'secondary', icon: <Calendar size={20} className="text-secondary" />, delay: 0.3 },
-          { label: 'Vencidos', value: filteredStats.vencidos, percent: vencidosPercent, color: 'tertiary', icon: <TrendingUp size={20} className="text-tertiary" />, delay: 0.4 },
+          { label: 'Pagos', value: filteredStats.pagos, percent: pagosPercent, color: 'success', icon: <CheckCircle size={20} className="text-success" />, delay: 0.1 },
+          { label: 'Pendentes', value: filteredStats.pendentes, percent: pendentesPercent, color: 'secondary', icon: <Calendar size={20} className="text-secondary" />, delay: 0.15 },
+          { label: 'Vencidos', value: filteredStats.vencidos, percent: vencidosPercent, color: 'tertiary', icon: <TrendingUp size={20} className="text-tertiary" />, delay: 0.2 },
         ].map((item) => (
           <motion.div
             key={item.label}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: item.delay }}
-            className={`glass-card p-4 border-l-4 border-${item.color}`}
+            className={`glass-card p-5 border-l-4 border-${item.color}`}
           >
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-lg bg-${item.color}/20 flex items-center justify-center`}>{item.icon}</div>
+                <div className={`w-10 h-10 rounded-xl bg-${item.color}/15 flex items-center justify-center`}>{item.icon}</div>
                 <div>
-                  <p className="text-[10px] font-black uppercase tracking-widest text-on-surface-variant/60">{item.label}</p>
-                  <p className={`text-2xl font-black text-${item.color}`}>
-                    <AnimatedNumber value={item.value} duration={900} />
+                  <p className="text-xs font-semibold text-on-surface-variant">{item.label}</p>
+                  <p className={`text-2xl font-extrabold font-headline text-${item.color}`}>
+                    <AnimatedNumber value={item.value} duration={700} />
                   </p>
                 </div>
               </div>
-              <span className={`text-2xl font-black text-${item.color}/25`}>{item.percent}%</span>
+              <span className={`text-xl font-extrabold text-${item.color}/70`}>{item.percent}%</span>
             </div>
             <div className="h-2 bg-white/10 rounded-full overflow-hidden">
               <motion.div
                 initial={{ width: 0 }}
                 animate={{ width: `${item.percent}%` }}
-                transition={{ delay: item.delay + 0.3, duration: 0.8 }}
+                transition={{ delay: item.delay + 0.2, duration: 0.6 }}
                 className={`h-full bg-gradient-to-r from-${item.color} to-${item.color}/60 rounded-full`}
               />
             </div>

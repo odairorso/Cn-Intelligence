@@ -1500,20 +1500,20 @@ export default function App() {
             <h1 className="text-xl md:text-2xl font-black tracking-tighter premium-gradient-text font-headline">Fluxo Caixa CN</h1>
           </div>
 
-          <nav className="hidden lg:flex gap-1">
+          <nav className="hidden lg:flex items-center gap-1">
             <button
               onClick={() => setActiveTab('dashboard')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'dashboard' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition-colors duration-150 font-semibold text-sm px-3.5 py-2 rounded-lg", activeTab === 'dashboard' ? "text-primary bg-primary/15" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Dashboard
             </button>
             <button
               onClick={() => setActiveTab('lancamentos')}
-              className={cn("relative transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'lancamentos' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("inline-flex items-center gap-2 transition-colors duration-150 font-semibold text-sm px-3.5 py-2 rounded-lg", activeTab === 'lancamentos' ? "text-primary bg-primary/15" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
-              Lançamentos
+              <span>Lançamentos</span>
               {stats.vencidos > 0 && (
-                <span className="absolute -top-2 -right-3 bg-tertiary text-white text-[9px] font-black px-1.5 py-0.5 rounded-full leading-none">
+                <span className="bg-tertiary text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full leading-none">
                   {stats.vencidos}
                 </span>
               )}
