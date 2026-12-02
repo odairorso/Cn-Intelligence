@@ -35,10 +35,12 @@ export async function handleTransactions(req, res) {
       }
 
       const defaultLimit = 100;
-      let parsedLimit = limit ? parseInt(limit) : defaultLimit;
-      let parsedOffset = offset ? parseInt(offset) : 0;
-      if (isNaN(parsedLimit)) parsedLimit = defaultLimit;
-      if (isNaN(parsedOffset)) parsedOffset = 0;
+      const maxLimit = 2000;
+      let parsedLimit = limit ? parseInt(limit, 10) : defaultLimit;
+      let parsedOffset = offset ? parseInt(offset, 10) : 0;
+      if (!Number.isFinite(parsedLimit) || parsedLimit < 1) parsedLimit = defaultLimit;
+      if (parsedLimit > maxLimit) parsedLimit = maxLimit;
+      if (!Number.isFinite(parsedOffset) || parsedOffset < 0) parsedOffset = 0;
 
       let query = isAdmin
         ? sql`SELECT * FROM transactions WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`

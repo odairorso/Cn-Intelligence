@@ -30,6 +30,23 @@ const generateToken = (payload) => {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 };
 
+const buildAuthCookie = (req, token, maxAgeSeconds = 604800) => {
+  const isHttps =
+    process.env.VERCEL === '1' ||
+    process.env.NODE_ENV === 'production' ||
+    req?.headers?.['x-forwarded-proto'] === 'https';
+  const parts = [
+    `cn_jwt_token=${token}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (maxAgeSeconds === 0) parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  if (isHttps) parts.push('Secure');
+  return parts.join('; ');
+};
+
 // --- Rotas que NÃO devem ser logadas (saúde, internas) ---
 const SKIP_LOG_ROUTES = new Set(['health']);
 const LOG_SUCCESS_REQUESTS = String(process.env.LOG_SUCCESS_REQUESTS || 'false').toLowerCase() === 'true';
@@ -108,18 +125,7 @@ export default async function handler(req, res) {
       } catch {}
 
       // Grava o cookie HttpOnly e Secure
-      const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-      const cookieOptions = [
-        `cn_jwt_token=${token}`,
-        'Path=/',
-        'HttpOnly',
-        'SameSite=Strict',
-        'Max-Age=604800' // 7 dias em segundos
-      ];
-      if (!isDev) {
-        cookieOptions.push('Secure');
-      }
-      res.setHeader('Set-Cookie', cookieOptions.join('; '));
+      res.setHeader('Set-Cookie', buildAuthCookie(req, token));
 
       // O JWT vai apenas no cookie HttpOnly; devolver no corpo expõe o token a XSS.
     return res.json({ user: userPayload });
@@ -214,18 +220,7 @@ export default async function handler(req, res) {
 
         await logSecurity(req, res, `Login com Google bem-sucedido: ${user.email} (${user.role})`);
 
-        const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-        const cookieOptions = [
-          `cn_jwt_token=${token}`,
-          'Path=/',
-          'HttpOnly',
-          'SameSite=Strict',
-          'Max-Age=604800'
-        ];
-        if (!isDev) {
-          cookieOptions.push('Secure');
-        }
-        res.setHeader('Set-Cookie', cookieOptions.join('; '));
+        res.setHeader('Set-Cookie', buildAuthCookie(req, token));
 
         return res.json({ success: true, user: userPayload });
       } else {
@@ -296,18 +291,7 @@ export default async function handler(req, res) {
 
       await logSecurity(req, res, `Novo usuário Google cadastrado via Primeiro Acesso: ${email}`);
 
-      const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-      const cookieOptions = [
-        `cn_jwt_token=${token}`,
-        'Path=/',
-        'HttpOnly',
-        'SameSite=Strict',
-        'Max-Age=604800'
-      ];
-      if (!isDev) {
-        cookieOptions.push('Secure');
-      }
-      res.setHeader('Set-Cookie', cookieOptions.join('; '));
+      res.setHeader('Set-Cookie', buildAuthCookie(req, token));
 
       return res.json({ success: true, user: userPayload });
     } catch (err) {
@@ -396,8 +380,7 @@ export default async function handler(req, res) {
         }
         case 'auth-logout':
         case 'logout': {
-          const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-          res.setHeader('Set-Cookie', `cn_jwt_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${!isDev ? '; Secure' : ''}`);
+          res.setHeader('Set-Cookie', buildAuthCookie(req, '', 0));
           return res.json({ message: 'Logged out successfully' });
         }
         default: return res.status(404).json({ error: 'Route not found' });
