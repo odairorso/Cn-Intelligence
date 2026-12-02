@@ -228,7 +228,7 @@ export const extractBoletoData = (text: string, fileName: string, suppliers: Sup
   const normalizedText = text.toUpperCase().replace(/\s+/g, ' ');
   const normalizedTextKey = normalizeSupplierName(normalizedText);
   const sanitizeBoletoValor = (v: number) => (Number.isFinite(v) && v > 0 && v <= 500000 ? v : 0);
-  
+
   const hasPorto = /PORTO\s*SEGURO/i.test(normalizedText);
   const hasBradesco = /BRADESCO/i.test(normalizedText) && /SEGUROS/i.test(normalizedText);
   const hasEnergisa = /ENERGISA/i.test(normalizedText);
@@ -240,7 +240,7 @@ export const extractBoletoData = (text: string, fileName: string, suppliers: Sup
     else if (hasBradesco) detectedName = 'BRADESCO SEGUROS';
     else if (hasEnergisa) detectedName = 'ENERGISA';
     else if (hasSanesul) detectedName = 'SANESUL';
-    
+
     let localVenc = '';
     const vencMatch = normalizedText.match(/(?:VENCIMENTO|VENCE|PAGAR\s*AT[EÉ])[:\s]*(\d{2}\/\d{2}\/\d{4})/i);
     if (vencMatch) {
@@ -261,7 +261,7 @@ export const extractBoletoData = (text: string, fileName: string, suppliers: Sup
     return {
       fileName,
       fornecedor: detectedName,
-      vencimento: localVenc, 
+      vencimento: localVenc,
       valor: sanitizeBoletoValor(localValor),
       descricao: `${detectedName} - Importado Automático`,
       empresa: '',

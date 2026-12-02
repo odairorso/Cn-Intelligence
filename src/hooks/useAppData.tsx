@@ -468,8 +468,8 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
   // Mark as Paid
   // --------------------------------------------------------------
   const markAsPaid = useCallback(async (
-    id: string, 
-    banco?: string, 
+    id: string,
+    banco?: string,
     pagamento?: string,
     partialData?: {
       valorPago: number;
@@ -494,12 +494,12 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
 
       // 2. Cria o novo lançamento correspondente ao saldo restante com status PENDENTE
       const originalDesc = originalTx.descricao || '';
-      const novaDescricao = originalDesc.includes('(Saldo Parcial)') 
-        ? originalDesc 
+      const novaDescricao = originalDesc.includes('(Saldo Parcial)')
+        ? originalDesc
         : `${originalDesc} (Saldo Parcial)`.trim();
 
-      const novoNumeroBoleto = originalTx.numero_boleto 
-        ? `${originalTx.numero_boleto}-PARC2` 
+      const novoNumeroBoleto = originalTx.numero_boleto
+        ? `${originalTx.numero_boleto}-PARC2`
         : undefined;
 
       const createdRemainder = await api.createTransaction({
@@ -564,15 +564,15 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
       showNotification(`${ids.length} parcelas unificadas em 1 pagamento com sucesso!`, 'success');
       return;
     }
-    
+
     setTransactions((prev) => prev.map((t) => {
       const idStr = String(t.id);
       if (ids.includes(idStr)) {
         const jurosVal = jurosMap[idStr] !== undefined ? jurosMap[idStr] : (t.juros || 0);
-        return { 
-          ...t, 
-          status: 'PAGO', 
-          banco: banco || t.banco, 
+        return {
+          ...t,
+          status: 'PAGO',
+          banco: banco || t.banco,
           pagamento: dataPag,
           juros: jurosVal
         };
@@ -883,7 +883,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
         err.message.includes('Boleto já lançado') ||
         err.message.includes('Lançamento duplicado')
       );
-      const msg = isDuplicate 
+      const msg = isDuplicate
         ? 'Este boleto já foi lançado no sistema.'
         : 'Erro ao importar lançamentos. Tente novamente.';
       showNotification(msg, isDuplicate ? 'info' : 'error');
