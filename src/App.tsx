@@ -1713,20 +1713,15 @@ export default function App() {
               {activeTab === 'folha' && '📝 Folha de Pagamento'}
               {activeTab === 'configuracoes' && '⚙️ Configurações'}
             </h2>
-            <div className="flex flex-wrap gap-2">
-              <span className="bg-surface-variant/20 px-3 py-1.5 rounded-sm text-xs font-semibold text-primary border border-primary/20 flex items-center gap-2">
-                <LayoutDashboard size={14} /> Grupo CN
-              </span>
-              <span className="bg-surface-variant/20 px-3 py-1.5 rounded-sm text-xs font-semibold text-on-surface-variant flex items-center gap-2">
-                <CheckCircle size={14} /> {transactions.length} registros
-              </span>
-              <span className="bg-surface-variant/20 px-3 py-1.5 rounded-sm text-xs font-semibold text-on-surface-variant flex items-center gap-2">
-                <Calendar size={14} /> {periodCount} períodos
-              </span>
-              <span className="bg-surface-variant/20 px-3 py-1.5 rounded-sm text-[11px] font-semibold text-on-surface-variant flex items-center gap-2">
-                Build: {(__BUILD_SHA__ || __BUILD_TIME__).slice(0, 8)}
-              </span>
-            </div>
+            <p className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="font-semibold text-primary">Grupo CN</span>
+              <span aria-hidden="true">·</span>
+              <span>{transactions.length.toLocaleString('pt-BR')} registros</span>
+              <span aria-hidden="true">·</span>
+              <span>{periodCount} períodos</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-on-surface-variant/60">Build {(__BUILD_SHA__ || __BUILD_TIME__).slice(0, 7)}</span>
+            </p>
           </div>
 
           {/* Actions */}

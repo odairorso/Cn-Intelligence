@@ -335,12 +335,12 @@ const LancamentosTab = React.memo(({
       <div className="glass-card p-3">
         <div className="flex flex-col xl:flex-row justify-between gap-3">
         <div className="flex flex-wrap gap-2 flex-grow">
-          <div className="bg-background/50 flex items-center px-3 py-2 rounded-sm border border-surface-variant flex-grow min-w-[260px] focus-within:border-primary/40 transition-all">
+          <div className="bg-background/60 flex items-center px-3 py-2 rounded-lg border border-surface-variant flex-grow min-w-[260px] focus-within:border-primary/60 transition-colors duration-150">
             <Search size={18} className="text-on-surface-variant" />
             <input
               type="text"
               placeholder="Buscar fornecedor, descrição, empresa ou valor (ex: 750,00)..."
-              className="bg-transparent border-none text-sm text-on-surface placeholder:text-on-surface-variant/40 focus:ring-0 p-0 outline-none w-full ml-3"
+              className="bg-transparent border-none text-sm text-on-surface placeholder:text-on-surface-variant/50 focus:ring-0 p-0 outline-none w-full ml-3"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
@@ -348,7 +348,7 @@ const LancamentosTab = React.memo(({
 
 
           <select
-            className="bg-background/50 border border-white/10 text-on-surface text-sm rounded-sm px-3 py-2 outline-none focus:border-primary hover:bg-surface-variant/20 transition-all"
+            className="bg-background/60 border border-surface-variant text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
@@ -359,7 +359,7 @@ const LancamentosTab = React.memo(({
           </select>
 
           <select
-            className="bg-background/50 border border-white/10 text-on-surface text-sm rounded-sm px-3 py-2 outline-none focus:border-primary hover:bg-surface-variant/20 transition-all"
+            className="bg-background/60 border border-surface-variant text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150"
             value={monthFilter}
             onChange={(e) => setMonthFilter(e.target.value)}
           >
@@ -370,7 +370,7 @@ const LancamentosTab = React.memo(({
           </select>
 
           <select
-            className="bg-background/50 border border-white/10 text-on-surface text-sm rounded-sm px-3 py-2 outline-none focus:border-primary hover:bg-surface-variant/20 transition-all"
+            className="bg-background/60 border border-surface-variant text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150"
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value)}
           >
@@ -382,8 +382,8 @@ const LancamentosTab = React.memo(({
 
           <select
             className={cn(
-              "bg-background/50 border text-on-surface text-sm rounded-sm px-3 py-2 outline-none hover:bg-surface-variant/20 transition-all",
-              specialFilter !== 'TODOS' ? "border-secondary/60 text-secondary font-bold" : "border-white/10"
+              "bg-background/60 border text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150",
+              specialFilter !== 'TODOS' ? "border-secondary/60 text-secondary font-bold" : "border-surface-variant"
             )}
             value={specialFilter}
             onChange={(e) => setSpecialFilter(e.target.value)}
@@ -401,7 +401,7 @@ const LancamentosTab = React.memo(({
 
           <button
             onClick={() => setSortOrder(o => o === 'desc' ? 'asc' : 'desc')}
-            className="bg-background/50 border border-white/10 text-on-surface-variant text-xs font-bold uppercase px-3 py-2 rounded-sm hover:bg-surface-variant/20 hover:text-on-surface transition-all whitespace-nowrap"
+            className="bg-background/60 border border-surface-variant text-on-surface-variant text-xs font-semibold px-3 py-2 rounded-lg hover:bg-surface-variant/30 hover:text-on-surface transition-colors duration-150 whitespace-nowrap"
             title={sortOrder === 'desc' ? 'Mais recentes primeiro' : 'Mais antigos primeiro'}
           >
             {sortOrder === 'desc' ? '↓ Recentes' : '↑ Antigos'}
@@ -412,14 +412,14 @@ const LancamentosTab = React.memo(({
           {selectedMap.size > 0 && (
             <button
               onClick={() => onMarkAsPaidBatch(selectedTxs)}
-              className="bg-primary/20 border border-primary/40 text-primary px-4 py-2 rounded-sm text-xs font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary/30 transition-all whitespace-nowrap"
+              className="bg-primary/20 border border-primary/40 text-primary px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 hover:bg-primary/30 transition-colors duration-150 whitespace-nowrap"
             >
               <Check size={18} strokeWidth={3} /> Receber {selectedMap.size} selecionado{selectedMap.size > 1 ? 's' : ''} – {formatBRL(selectedTotal)}
             </button>
           )}
           <button
             onClick={() => setShowNewTxModal(true)}
-            className="bg-primary text-background px-5 py-2 rounded-sm text-xs font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary-dark transition-all whitespace-nowrap shadow-lg shadow-primary/10"
+            className="bg-primary text-white px-5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 hover:bg-primary-dark transition-colors duration-150 whitespace-nowrap shadow-lg shadow-primary/15"
           >
             <Plus size={18} strokeWidth={3} /> Novo Lançamento
           </button>
