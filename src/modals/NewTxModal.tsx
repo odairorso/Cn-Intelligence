@@ -346,7 +346,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <div className="relative" data-conta-wrapper>
               <button
                 type="button"
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm cursor-pointer flex justify-between items-center outline-none focus:border-primary text-left"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-lg px-4 py-2.5 text-sm cursor-pointer flex justify-between items-center outline-none focus:border-primary focus:ring-2 focus:ring-primary/25 transition-colors duration-150 text-left"
                 style={{ backgroundColor: '#161b2a' }}
                 onClick={() => setShowContaDropdown(!showContaDropdown)}
                 onKeyDown={(e) => {

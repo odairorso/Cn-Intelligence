@@ -314,7 +314,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
               <div className="relative" data-conta-wrapper>
                 <button
                   type="button"
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all cursor-pointer flex justify-between items-center text-left"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-lg px-4 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/25 transition-colors duration-150 cursor-pointer flex justify-between items-center text-left"
                   style={{ backgroundColor: '#161b2a' }}
                   onClick={() => setShowContaDropdown(!showContaDropdown)}
                   onKeyDown={(e) => {

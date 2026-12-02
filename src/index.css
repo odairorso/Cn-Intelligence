@@ -137,13 +137,23 @@ html.theme-navy body::after {
   }
 
   :focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--color-primary) 70%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--color-primary) 80%, transparent);
     outline-offset: 2px;
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-primary) 18%, transparent);
   }
 
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-surface-variant) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
