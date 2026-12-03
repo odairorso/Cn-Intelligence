@@ -17,6 +17,9 @@ async function ensureApiLogsTable() {
       duration_ms INTEGER NOT NULL,
       response_size_bytes INTEGER NOT NULL DEFAULT 0
     )`;
+    // O hardening.sql cria a mesma tabela com `response_size`; garante que a
+    // coluna usada no INSERT exista em qualquer uma das duas formas.
+    await sql`ALTER TABLE api_logs ADD COLUMN IF NOT EXISTS response_size INTEGER NOT NULL DEFAULT 0`;
   } catch (e) {
     apiLogsTableChecked = false;
     throw e;
@@ -298,7 +301,7 @@ export async function logRequest(req, res, startTime, responseSize = 0) {
   try {
     await ensureApiLogsTable();
     await sql`
-      INSERT INTO api_logs (route, method, status_code, duration_ms, response_size_bytes)
+      INSERT INTO api_logs (route, method, status_code, duration_ms, response_size)
       VALUES (${req.query.route || "unknown"}, ${req.method}, ${res.statusCode}, ${duration}, ${responseSize})
     `;
   } catch (e) {

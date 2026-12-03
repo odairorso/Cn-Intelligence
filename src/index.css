@@ -157,13 +157,22 @@ html.theme-navy body::after {
   }
 }
 
-.glass-card {
-  @apply bg-surface border rounded-lg;
-  border-color: var(--hairline-strong);
-  border-radius: var(--radius-card);
-  /* Fio de luz superior + sombra em duas etapas: dá volume sem "vidro" genérico. */
-  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-card);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+/* Fora de layer, o CSS vence qualquer @layer utilities do Tailwind e anula
+   border-l-4/border-success/shadow escritos nos componentes. */
+@layer components {
+  .glass-card {
+    @apply bg-surface border rounded-lg;
+    border-color: var(--hairline-strong);
+    border-radius: var(--radius-card);
+    /* Fio de luz superior + sombra em duas etapas: dá volume sem "vidro" genérico. */
+    box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-card);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+
+  .glass-card:hover {
+    border-color: color-mix(in oklab, var(--color-primary) 24%, var(--hairline-strong));
+    box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
+  }
 }
 
 html.theme-navy .glass-card,
@@ -180,11 +189,6 @@ html.theme-navy [role="dialog"] {
 
 html.theme-navy tr:hover {
   background: linear-gradient(90deg, rgba(6, 182, 212, 0.04) 0%, rgba(217, 70, 239, 0.03) 100%) !important;
-}
-
-.glass-card:hover {
-  border-color: color-mix(in oklab, var(--color-primary) 24%, var(--hairline-strong));
-  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
 }
 
 .premium-gradient-text {

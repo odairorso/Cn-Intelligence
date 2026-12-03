@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { api, apiAuth, decodeJwtPayload } from '../api';
 import type { Transaction, Supplier, Bank, ContaContabil } from '../types';
 import { DEFAULT_COMPANIES } from '../lib/constants';
-import { normalizeCompanyKey, formatBRL, toInputDate } from '../lib/utils';
+import { normalizeCompanyKey, formatBRL, toInputDate, todayInputDate } from '../lib/utils';
 
 // ── Cache helpers (localStorage) ─────────────────────────────────────────────
 const CACHE_PREFIX = 'cn_cache_';
@@ -478,7 +478,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
       originalTx: Transaction;
     }
   ) => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayInputDate();
     const dataPagamento = pagamento || today;
 
     if (partialData && partialData.saldoRestante > 0) {
@@ -551,7 +551,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
         .map(i => [String(i.id), Number(i.juros) || 0])
     );
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayInputDate();
     const dataPag = dataPagamento || today;
     const result = await api.updateTransactionsBatch(items, banco || '', dataPag, options);
 
@@ -897,16 +897,18 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
   useEffect(() => {
     if (!isAuthorized) return;
     setIsLoading(true);
+    // stats não entra aqui: o Dashboard busca ao montar (e a cada retorno de
+    // aba), evitando a busca duplicada no boot e mantendo os KPIs frescos
+    // após mutações (o provider não invalida stats).
     Promise.all([
       fetchSuppliers(),
       fetchBanks(),
       fetchContasContabeis(),
       fetchBoletoPatterns(),
       fetchTransactions(),
-      fetchStats(),
     ])
       .finally(() => setIsLoading(false));
-  }, [isAuthorized, fetchBanks, fetchBoletoPatterns, fetchContasContabeis, fetchStats, fetchSuppliers, fetchTransactions]);
+  }, [isAuthorized, fetchBanks, fetchBoletoPatterns, fetchContasContabeis, fetchSuppliers, fetchTransactions]);
 
   // --------------------------------------------------------------
   // Provider - optimized with useMemo to prevent unnecessary re-renders

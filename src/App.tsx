@@ -257,9 +257,8 @@ export default function App() {
       } catch (e) {
         // ignore
       }
-      fetchTransactions(false, 'TODOS');
     }
-  }, [activeTab, isAuthorized, fetchTransactions]);
+  }, [activeTab, isAuthorized]);
 
   useEffect(() => {
     if (activeTab === 'bancos' && isAuthorized) {

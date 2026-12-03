@@ -1,12 +1,21 @@
 ﻿import { z } from 'zod';
 
+// Data real de calendário: o regex antigo aceitava 2026-99-99 e o Postgres
+// respondia 500 em vez de 400. Round-trip por UTC evita 31/02, 29/02 em
+// ano não bissexto etc.
+const isCalendarDate = (v) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
+
 export const TransactionSchema = z.object({
   uid: z.string(),
   fornecedor: z.string().min(1, "Fornecedor é obrigatório"),
   descricao: z.string().optional(),
   empresa: z.string().optional(),
-  vencimento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Vencimento inválido (YYYY-MM-DD)"),
-  pagamento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  vencimento: z.string().refine(isCalendarDate, "Vencimento inválido (data real, YYYY-MM-DD)"),
+  pagamento: z.string().refine(isCalendarDate, "Data de pagamento inválida (YYYY-MM-DD)").optional().nullable(),
   valor: z.coerce.number({ invalid_type_error: "Valor deve ser um número" }).finite("Valor inválido"),
   status: z.enum(['PENDENTE', 'PAGO', 'VENCIDO']).default('PENDENTE'),
   banco: z.string().optional().nullable(),

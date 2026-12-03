@@ -1,5 +1,5 @@
 import { sql } from '../_db.js';
-import { handleError } from '../_utils.js';
+import { handleError, isValidYear } from '../_utils.js';
 
 const isRange = (val) => typeof val === 'string' && /^\d{4}-\d{4}$/.test(val);
 
@@ -12,6 +12,11 @@ export async function handleStats(req, res) {
 
   try {
     const { year, period, empresa, tipo, status, search, startDate, endDate, dateField } = req.query;
+
+    // year lixo virava 'NaN-01-01' no SQL → 500. Rejeita antes de montar data.
+    if (year && year !== 'TODOS' && !isRange(year) && !isValidYear(year)) {
+      return res.status(400).json({ error: 'Parâmetro year inválido (use AAAA ou AAAA-AAAA).' });
+    }
 
     const isAdmin = req.authRole === 'admin';
     const uidFilterSql = isAdmin

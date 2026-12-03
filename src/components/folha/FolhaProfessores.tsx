@@ -11,6 +11,7 @@ import { Badge } from '../ui/badge';
 import { Plus, Search, MoreHorizontal, Pencil, Trash2, UserX, UserCheck, FileText } from 'lucide-react';
 import {Professor, gerarLancamento, isMonitora, isEstagiaria, getMonitoraValor } from '../../lib/folhaTypes';
 import { formatDateBR, formatCurrency, toNumberBR, formatNumberBR } from '../../lib/folhaUtils';
+import { todayInputDate } from '../../lib/utils';
 import { toast } from 'sonner';
 import FichaCadastroModal from './FichaCadastroModal';
 
@@ -28,7 +29,7 @@ export default function FolhaProfessores() {
   const [cargo, setCargo] = useState('');
   const [cargoCustom, setCargoCustom] = useState('');
   const [salarioFixo, setSalarioFixo] = useState('');
-  const [dataAdmissao, setDataAdmissao] = useState(new Date().toISOString().split('T')[0]);
+  const [dataAdmissao, setDataAdmissao] = useState(todayInputDate());
   const [slots, setSlots] = useState<SegSlot[]>([]);
 
   const [editOpen, setEditOpen] = useState(false);
@@ -48,7 +49,7 @@ export default function FolhaProfessores() {
   useEffect(() => {
     if (dialogOpen && segmentos.length > 0) {
       setSlots(segmentos.map((s) => ({ segId: s.id, horas: '' })));
-      setDataAdmissao(new Date().toISOString().split('T')[0]);
+      setDataAdmissao(todayInputDate());
       setCargo('');
       setCargoCustom('');
       setSalarioFixo('');
@@ -206,7 +207,7 @@ export default function FolhaProfessores() {
 
   const handleToggleAtivo = async (p: Professor) => {
     if (p.ativo) {
-      const dataHojeIso = new Date().toISOString().split('T')[0];
+      const dataHojeIso = todayInputDate();
       const dataHojeBr = formatDateBR(dataHojeIso);
       const dataInput = prompt(`Desativar ${p.nome}\nInforme a data de desligamento (DD/MM/AAAA):`, dataHojeBr);
       if (dataInput === null) return; // Cancelou

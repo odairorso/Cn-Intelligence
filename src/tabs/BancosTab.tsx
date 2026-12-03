@@ -616,7 +616,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                 <div className="border-l border-white/10 pl-4">
                   <p className="text-[10px] text-primary uppercase font-bold">Saldo Atual da Conta</p>
                   <p className="text-base font-black text-primary mt-0.5">
-                    {((Number(currentBank.saldo) + (currentBank.total_pago || 0))).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                    {(Number(currentBank.saldo) + Number(currentBank.total_pago || 0)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                   </p>
                 </div>
               </div>

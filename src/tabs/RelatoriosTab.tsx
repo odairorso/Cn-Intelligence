@@ -458,7 +458,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <title>${tipoLabel} - ${periodDisplay}</title>
+  <title>${escapeHtml(tipoLabel)} - ${escapeHtml(periodDisplay)}</title>
   <style>
     @page { margin: 0.8cm 1cm; size: A4 portrait; }
     * { box-sizing: border-box; }
@@ -492,8 +492,8 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
 <body>
   <div class="header">
     <div class="header-info">
-      <h1>${tipoLabel}</h1>
-          <p>${selectedCompany === 'TODOS' ? 'Grupo CN - Todas as Empresas' : 'Empresa: ' + selectedCompany} | Período: ${periodDisplay} | Status: ${statusLabel}</p>
+      <h1>${escapeHtml(tipoLabel)}</h1>
+          <p>${selectedCompany === 'TODOS' ? 'Grupo CN - Todas as Empresas' : 'Empresa: ' + escapeHtml(selectedCompany)} | Período: ${escapeHtml(periodDisplay)} | Status: ${escapeHtml(statusLabel)}</p>
     </div>
     <div style="text-align: right; font-size: 9pt; color: #64748b; font-weight: 600;">
       Gerado em: ${now}

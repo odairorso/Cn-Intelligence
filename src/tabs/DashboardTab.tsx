@@ -41,6 +41,32 @@ const normalizeText = (value?: string | null) =>
     .trim()
     .toUpperCase();
 
+// Classes literais por tom: o scanner do Tailwind não gera classes montadas
+// em runtime interpolando a cor do item, então os cards ficavam sem borda/gradiente.
+const STATUS_TONE: Record<string, { card: string; icon: string; value: string; percent: string; bar: string }> = {
+  success: {
+    card: 'border-success',
+    icon: 'bg-success/15',
+    value: 'text-success',
+    percent: 'text-success/70',
+    bar: 'from-success to-success/60',
+  },
+  secondary: {
+    card: 'border-secondary',
+    icon: 'bg-secondary/15',
+    value: 'text-secondary',
+    percent: 'text-secondary/70',
+    bar: 'from-secondary to-secondary/60',
+  },
+  tertiary: {
+    card: 'border-tertiary',
+    icon: 'bg-tertiary/15',
+    value: 'text-tertiary',
+    percent: 'text-tertiary/70',
+    bar: 'from-tertiary to-tertiary/60',
+  },
+};
+
 interface DashboardTabProps {
   transactions: Transaction[];
   onMarkAsPaid: (tx: Transaction) => void;
@@ -397,36 +423,39 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
           { label: 'Pagos', value: filteredStats.pagos, percent: pagosPercent, color: 'success', icon: <CheckCircle size={20} className="text-success" />, delay: 0.1 },
           { label: 'Pendentes', value: filteredStats.pendentes, percent: pendentesPercent, color: 'secondary', icon: <Calendar size={20} className="text-secondary" />, delay: 0.15 },
           { label: 'Vencidos', value: filteredStats.vencidos, percent: vencidosPercent, color: 'tertiary', icon: <TrendingUp size={20} className="text-tertiary" />, delay: 0.2 },
-        ].map((item) => (
+        ].map((item) => {
+          const tone = STATUS_TONE[item.color] ?? STATUS_TONE.success;
+          return (
           <motion.div
             key={item.label}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: item.delay }}
-            className={`glass-card p-5 border-l-4 border-${item.color}`}
+            className={`glass-card p-5 border-l-4 ${tone.card}`}
           >
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-xl bg-${item.color}/15 flex items-center justify-center`}>{item.icon}</div>
+                <div className={`w-10 h-10 rounded-xl ${tone.icon} flex items-center justify-center`}>{item.icon}</div>
                 <div>
                   <p className="text-xs font-semibold text-on-surface-variant">{item.label}</p>
-                  <p className={`text-2xl font-extrabold font-headline text-${item.color}`}>
+                  <p className={`text-2xl font-extrabold font-headline ${tone.value}`}>
                     <AnimatedNumber value={item.value} duration={700} />
                   </p>
                 </div>
               </div>
-              <span className={`text-xl font-extrabold text-${item.color}/70`}>{item.percent}%</span>
+              <span className={`text-xl font-extrabold ${tone.percent}`}>{item.percent}%</span>
             </div>
             <div className="h-2 bg-white/10 rounded-full overflow-hidden">
               <motion.div
                 initial={{ width: 0 }}
                 animate={{ width: `${item.percent}%` }}
                 transition={{ delay: item.delay + 0.2, duration: 0.6 }}
-                className={`h-full bg-gradient-to-r from-${item.color} to-${item.color}/60 rounded-full`}
+                className={`h-full bg-gradient-to-r ${tone.bar} rounded-full`}
               />
             </div>
           </motion.div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">

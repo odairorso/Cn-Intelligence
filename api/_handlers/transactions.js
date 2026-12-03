@@ -1,5 +1,5 @@
 import { sql, parseDateToPg, transaction } from '../_db.js';
-import { normalizeBoletoNumber, sanitizeObject, handleError, getContaContabilId } from '../_utils.js';
+import { normalizeBoletoNumber, sanitizeObject, handleError, getContaContabilId, moneyForInsert, isValidYear, isValidMonth } from '../_utils.js';
 import { TransactionSchema, TransactionBatchSchema } from '../_schemas.js';
 
 // ── Audit Log Helper ────────────────────────────────────────────────────────
@@ -32,6 +32,14 @@ export async function handleTransactions(req, res) {
 
       if (!uid || uid === 'undefined' || uid === 'null') {
         return res.status(401).json({ error: 'Identificação de usuário (UID) obrigatória para esta operação.' });
+      }
+
+      // year/month lixos viravam 'NaN-01-01'/'2026-abc-01' no SQL → 500.
+      if (year && year !== 'TODOS' && !isValidYear(year)) {
+        return res.status(400).json({ error: 'Parâmetro year inválido (use AAAA).' });
+      }
+      if (month && month !== 'TODOS' && !isValidMonth(month)) {
+        return res.status(400).json({ error: 'Parâmetro month inválido (use 01 a 12 ou TODOS).' });
       }
 
       const defaultLimit = 100;
@@ -452,7 +460,7 @@ export async function handleTransactionsBatch(req, res) {
       const empKey = String(empresa || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const localKey = normalizedNumber
         ? `BOLETO:${uid}:${normalizedNumber}`
-        : `BASE:${uid}:${String(fornecedor || '').toUpperCase()}|${vDate}|${Math.round(Number(valor || 0) * 100) / 100}|${descKey}|${empKey}`;
+        : `BASE:${uid}:${String(fornecedor || '').toUpperCase()}|${vDate}|${moneyForInsert(valor || 0) ?? 0}|${descKey}|${empKey}`;
 
       if (seenKeys.has(localKey)) {
         blocked++;
@@ -494,7 +502,10 @@ export async function handleTransactionsBatch(req, res) {
       const whereClause = sql.join(compositeConditions, sql` OR `);
       const existingRows = await sql`SELECT upper(coalesce(fornecedor, '')) AS forn, vencimento AS venc, valor AS val, upper(coalesce(descricao, '')) AS "desc", upper(coalesce(empresa, '')) AS emp FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND (${whereClause})`;
       for (const r of existingRows) {
-        existingCompositeKeys.add(`${r.forn}|${r.venc}|${r.val}|${r.desc}|${r.emp}`);
+        // NUMERIC chega como string ("100.00"); a chave local é Number → "100".
+        // Sem Number() nos dois lados, o dedup nunca casava e reimportações
+        // criavam duplicatas.
+        existingCompositeKeys.add(`${r.forn}|${r.venc}|${Number(r.val)}|${r.desc}|${r.emp}`);
       }
     }
 
@@ -519,6 +530,15 @@ export async function handleTransactionsBatch(req, res) {
       toInsert.push(p);
     }
 
+    // Valores não finitos ficam de fora (evita gravar 'NaN'::numeric);
+    // o arredondamento é do Postgres, em NUMERIC(15,2) decimal exato.
+    for (let k = toInsert.length - 1; k >= 0; k--) {
+      if (moneyForInsert(toInsert[k].tx.valor) === null) {
+        blocked++;
+        toInsert.splice(k, 1);
+      }
+    }
+
     if (toInsert.length > 0) {
       try {
         const baseTime = Date.now();
@@ -526,7 +546,7 @@ export async function handleTransactionsBatch(req, res) {
         const values = toInsert.map((p, index) => {
           const { tx, vDate, pDate, resolvedCcId } = p;
           const bancoVal = tx.banco && String(tx.banco).trim() !== '' ? String(tx.banco).trim() : null;
-          const roundedVal = Math.round(Number(tx.valor) * 100) / 100;
+          const roundedVal = moneyForInsert(tx.valor);
           // Offset by index milliseconds to guarantee absolute ordering on batch insert
           const createdAt = new Date(baseTime + index).toISOString();
           const paidAt = tx.status === 'PAGO' ? createdAt : null;
@@ -554,7 +574,7 @@ export async function handleTransactionsBatch(req, res) {
           try {
             const { tx, vDate, pDate, resolvedCcId } = p;
             const bancoVal = tx.banco && String(tx.banco).trim() !== '' ? String(tx.banco).trim() : null;
-            const roundedVal = Math.round(Number(tx.valor) * 100) / 100;
+            const roundedVal = moneyForInsert(tx.valor);
             const createdAt = new Date(baseTime + p.i).toISOString();
             const paidAt = tx.status === 'PAGO' ? createdAt : null;
             const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, created_by, created_at, paid_at)

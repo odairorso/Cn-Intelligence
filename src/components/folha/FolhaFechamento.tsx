@@ -13,6 +13,7 @@ import { Label } from '../ui/label';
 import { toast } from 'sonner';
 import { gerarLancamento, isMonitora } from '../../lib/folhaTypes';
 import { formatCurrency, formatCompetencia, gerarMesesDisponiveis, competenciaAtual } from '../../lib/folhaUtils';
+import { todayInputDate } from '../../lib/utils';
 
 const MESES = gerarMesesDisponiveis(12);
 
@@ -80,7 +81,7 @@ export default function FolhaFechamento() {
     await addFechamento(
       {
         competencia: comp,
-        dataFechamento: new Date().toISOString().split('T')[0],
+        dataFechamento: todayInputDate(),
         observacao: obs,
         totalGeral,
       },

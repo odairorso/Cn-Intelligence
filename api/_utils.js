@@ -231,16 +231,68 @@ export const normSupplier = (val) => {
     .trim();
 };
 
+// ── Validação de dinheiro e filtros de data ─────────────────────────────────
+// O Postgres arredonda em NUMERIC(15,2) com decimal exato; arredondar em
+// float aqui perdia centavos (Math.round(1.005*100)/100 === 1.00). Devolve
+// null para valores não finitos — essa linha não deve ir para o banco.
+export function moneyForInsert(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function isValidYear(value) {
+  return /^\d{4}$/.test(String(value ?? ''));
+}
+
+export function isValidMonth(value) {
+  const s = String(value ?? '');
+  return /^\d{1,2}$/.test(s) && Number(s) >= 1 && Number(s) <= 12;
+}
+
+// A tabela de auditoria de segurança precisa existir antes do INSERT: o
+// INSERT antigo usava colunas que não existiam e falhava em silêncio.
+let securityLogsTableChecked = false;
+async function ensureSecurityLogsTable() {
+  if (securityLogsTableChecked) return;
+  securityLogsTableChecked = true;
+  try {
+    await sql`CREATE TABLE IF NOT EXISTS security_logs (
+      id SERIAL PRIMARY KEY,
+      event_type VARCHAR(50) NOT NULL,
+      description TEXT,
+      ip_address INET,
+      user_agent TEXT,
+      uid VARCHAR(255),
+      route VARCHAR(100),
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    )`;
+  } catch (e) {
+    securityLogsTableChecked = false;
+    throw e;
+  }
+}
+
+// O tipo INET do Postgres rejeita 'unknown'/lixo de XFF — isso vira null
+// em vez de derrubar o INSERT inteiro.
+const isIpLike = (v) => typeof v === 'string' && /^[0-9a-fA-F:.]+$/.test(v) && v.length <= 45;
+
 export async function logSecurity(req, res, event) {
-  const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket?.remoteAddress || '127.0.0.1';
+  const rawIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || '';
+  const ip = isIpLike(rawIp) ? rawIp : null;
   const ua = req.headers['user-agent'] || 'unknown';
   const { route } = req.query || {};
   const method = req.method || 'GET';
-  
+  const uid = req.authUid || null;
+  const eventType = String(event || 'unknown').slice(0, 50);
+  const routeStr = String(route || 'unknown').slice(0, 100);
+  const description = `${method} ${routeStr}`;
+
   try {
+    await ensureSecurityLogsTable();
     await sql`
-      INSERT INTO security_logs (ip, user_agent, route, method, event)
-      VALUES (${ip}, ${ua}, ${route || 'unknown'}, ${method}, ${event})
+      INSERT INTO security_logs (event_type, description, ip_address, user_agent, uid, route)
+      VALUES (${eventType}, ${description}, ${ip}, ${ua}, ${uid}, ${routeStr})
     `;
   } catch (e) {
     console.error('[security_log] erro', e);
