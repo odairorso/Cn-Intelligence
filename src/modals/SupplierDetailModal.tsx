@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Edit, X, Loader2 } from 'lucide-react';
 import { Supplier, Transaction } from '../types';
 import { cn, isSupplierMatch, isRevenueTransaction, formatBRL } from '../lib/utils';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { api } from '../api';
 
 const SupplierDetailModal = ({ supplier, transactions: _transactions, onClose, onEdit }: { supplier: Supplier, transactions?: Transaction[], onClose: () => void, onEdit: (s: Supplier) => void }) => {
@@ -50,7 +51,8 @@ const SupplierDetailModal = ({ supplier, transactions: _transactions, onClose, o
   }, [supplierTransactions]);
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-background/90 backdrop-blur-md">
+    <div role="dialog" aria-modal="true" aria-label="Detalhes do fornecedor" className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-background/90 backdrop-blur-md">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -110,7 +112,7 @@ const SupplierDetailModal = ({ supplier, transactions: _transactions, onClose, o
             ) : (
               <>
                 {supplierTransactions.map((tx) => (
-                  <div key={tx.id} className="flex items-center justify-between p-4 bg-white/5 rounded-sm border-l-2 hover:bg-white/10 transition-all group" style={{ borderLeftColor: tx.status === 'PAGO' ? '#10b981' : '#f59e0b' }}>
+                  <div key={tx.id} className="flex items-center justify-between p-4 bg-white/5 rounded-sm border-l-2 hover:bg-white/10 transition group" style={{ borderLeftColor: tx.status === 'PAGO' ? '#10b981' : '#f59e0b' }}>
                     <div className="flex flex-col">
                       <span className="text-sm font-bold text-on-surface group-hover:text-white">{tx.descricao}</span>
                       <div className="flex items-center gap-3 mt-1">
@@ -126,14 +128,14 @@ const SupplierDetailModal = ({ supplier, transactions: _transactions, onClose, o
                           {formatBRL(Number(tx.valor || 0) + Number(tx.juros || 0))}
                         </span>
                         {Number(tx.juros) > 0 && (
-                          <span className="text-[9px] text-tertiary font-normal">(inclui {formatBRL(Number(tx.juros))} juros)</span>
+                          <span className="text-[11px] text-tertiary font-normal">(inclui {formatBRL(Number(tx.juros))} juros)</span>
                         )}
                         {Number(tx.juros) < 0 && (
-                          <span className="text-[9px] text-success font-normal">(desconto de {formatBRL(Math.abs(Number(tx.juros)))})</span>
+                          <span className="text-[11px] text-success font-normal">(desconto de {formatBRL(Math.abs(Number(tx.juros)))})</span>
                         )}
                       </div>
                       <span className={cn(
-                        "text-[9px] font-black px-2 py-0.5 rounded-sm border uppercase tracking-widest",
+                        "text-[11px] font-black px-2 py-0.5 rounded-sm border uppercase tracking-widest",
                         tx.status === 'PAGO' ? "bg-primary/20 text-primary border-primary/30" : "bg-secondary/20 text-secondary border-secondary/30"
                       )}>
                         {tx.status}

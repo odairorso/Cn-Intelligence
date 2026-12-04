@@ -43,7 +43,7 @@ export async function handleTransactions(req, res) {
       }
 
       const defaultLimit = 100;
-      const maxLimit = 2000;
+      const maxLimit = 5000;
       let parsedLimit = limit ? parseInt(limit, 10) : defaultLimit;
       let parsedOffset = offset ? parseInt(offset, 10) : 0;
       if (!Number.isFinite(parsedLimit) || parsedLimit < 1) parsedLimit = defaultLimit;

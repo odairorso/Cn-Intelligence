@@ -70,7 +70,7 @@ export async function handleSetupTables(req, res) {
       const defaultEmail = process.env.APP_EMAIL || 'user@cn.com';
       const defaultPassword = process.env.APP_PASSWORD;
       if (defaultPassword) {
-        const hash = bcrypt.hashSync(defaultPassword, 10);
+        const hash = await bcrypt.hash(defaultPassword, 10);
         await sql`
           INSERT INTO portal_users (email, password_hash, name, role)
           VALUES (${defaultEmail}, ${hash}, 'Administrador', 'admin')

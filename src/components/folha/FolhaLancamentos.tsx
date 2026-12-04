@@ -9,7 +9,7 @@ import { api } from '../../api';
 import { gerarLancamento, isMonitora } from '../../lib/folhaTypes';
 import { formatCurrency, formatCompetencia, gerarMesesDisponiveis, competenciaAtual } from '../../lib/folhaUtils';
 
-const MESES = gerarMesesDisponiveis(12);
+const MESES = gerarMesesDisponiveis();
 
 export default function FolhaLancamentos() {
   const { segmentos, professores, fechamentos } = useFolha();

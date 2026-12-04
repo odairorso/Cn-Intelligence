@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { X, RefreshCw } from 'lucide-react';
 import { Bank } from '../types';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { todayInputDate, parseMoneyToNumber } from '../lib/utils';
 
 interface TransferModalProps {
@@ -46,7 +47,8 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
   };
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" aria-label="Transferência" className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -67,7 +69,7 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
                 <label className="block text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Empresa Origem</label>
                 <select
                   required
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-tertiary transition-all text-on-surface appearance-none"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-tertiary transition text-on-surface appearance-none"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.originCompany}
                   onChange={e => setFormData({ ...formData, originCompany: e.target.value })}
@@ -81,7 +83,7 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
                 <label className="block text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Conta Origem (Débito)</label>
                 <select
                   required
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-tertiary transition-all text-on-surface appearance-none"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-tertiary transition text-on-surface appearance-none"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.originBank}
                   onChange={e => setFormData({ ...formData, originBank: e.target.value })}
@@ -100,7 +102,7 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
                 <label className="block text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Empresa Destino</label>
                 <select
                   required
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.destCompany}
                   onChange={e => setFormData({ ...formData, destCompany: e.target.value })}
@@ -114,7 +116,7 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
                 <label className="block text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Conta Destino (Crédito)</label>
                 <select
                   required
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.destBank}
                   onChange={e => setFormData({ ...formData, destBank: e.target.value })}
@@ -172,14 +174,14 @@ const TransferModal = ({ banks, companyOptions, onClose, onSubmit }: TransferMod
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all shadow-lg shadow-primary/10 disabled:opacity-60 disabled:cursor-not-allowed"
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition shadow-lg shadow-primary/10 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isSubmitting ? 'Transferindo...' : 'Confirmar Transferência'}
             </button>

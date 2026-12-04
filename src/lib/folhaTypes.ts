@@ -88,8 +88,13 @@ export function isMonitora(nome: string): boolean {
 }
 
 export function getMonitoraValor(professor: Professor, segmento: Segmento): number {
-  const val = Number(professor.segmentoHoras?.[segmento.id]);
-  if (val !== undefined && !isNaN(val) && val > 0) {
+  const raw = professor.segmentoHoras?.[segmento.id];
+  const informado = raw !== undefined && raw !== null && String(raw).trim() !== '' && !isNaN(Number(raw));
+  if (informado) {
+    const val = Number(raw);
+    // 0 h explícito = nada a pagar: sem este caso o valor caía no default do
+    // segmento (R$ 1.619) — item 20 da auditoria.
+    if (val === 0) return 0;
     // Se informou horas semanais (ex: <= 12 horas, como 4h em uma escala base de 8h), calcula proporcionalmente
     if (val <= 12) {
       const base = Number(segmento.ajudaCusto) || 1619;
@@ -147,8 +152,15 @@ export function gerarLancamento(
     };
   }
 
-  // Forçar Number() pois PostgreSQL NUMERIC retorna strings
-  const horasBaseSemanais = Number(professor.segmentoHoras?.[segmento.id]) || Number(professor.horasSemanais) || Number(segmento.horasSemanais) || 0;
+  // Forçar Number() pois PostgreSQL NUMERIC retorna strings.
+  // hasOwnProperty: 0 h EXPLÍCITO é 0, não "não informado" — o `||` antigo
+  // tratava 0 como falsy e dava a carga padrão do segmento (item 20).
+  const temHorasInformadas =
+    professor.segmentoHoras != null &&
+    Object.prototype.hasOwnProperty.call(professor.segmentoHoras, segmento.id);
+  const horasBaseSemanais = temHorasInformadas
+    ? Number(professor.segmentoHoras![segmento.id]) || 0
+    : Number(professor.horasSemanais) || Number(segmento.horasSemanais) || 0;
   const horasMensais = round4(calcularHorasMensais(horasBaseSemanais));
 
   if (isEstagiaria(segmento.nome)) {
@@ -188,4 +200,105 @@ export function gerarLancamento(
     totalPagar,
     status: 'aberto',
   };
+}
+
+// ─────────────────────────────────────────────────────────────
+// Itens 5 e 20 — salário fixo, rateio por admissão/desligamento
+// ─────────────────────────────────────────────────────────────
+
+/** Fração do mês trabalhada na competência (0 a 1). Sem competência → 1. */
+export function fracaoDiasCompetencia(professor: Professor, competencia: string): number {
+  if (!competencia) return 1;
+  const [y, m] = competencia.split('-').map(Number);
+  if (!y || !m) return 1;
+  const diasNoMes = new Date(y, m, 0).getDate();
+  let inicio = 1;
+  let fim = diasNoMes;
+
+  if (professor.dataAdmissao) {
+    const [ay, am, ad] = professor.dataAdmissao.split('-').map(Number);
+    if (!ay || !am || !ad) return 1;
+    // Admitido depois do mês da competência → 0 dias
+    if (ay > y || (ay === y && am > m)) return 0;
+    if (ay === y && am === m) inicio = Math.max(inicio, ad);
+  }
+
+  if (professor.dataDesligamento) {
+    const [dy, dm, dd] = professor.dataDesligamento.split('-').map(Number);
+    if (!dy || !dm || !dd) return 1;
+    // Desligado antes do início do mês da competência → 0 dias
+    if (dy < y || (dy === y && dm < m)) return 0;
+    if (dy === y && dm === m) fim = Math.min(fim, dd);
+  }
+
+  const dias = fim - inicio + 1;
+  if (dias <= 0) return 0;
+  return dias / diasNoMes;
+}
+
+/**
+ * O professor deve aparecer na competência? Inativo SEM data de desligamento
+ * continua excluído (comportamento antigo preservado); com data, o vínculo é
+ * decidido pelas datas de admissão/desligamento.
+ */
+export function professorVinculadoCompetencia(professor: Professor, competencia: string): boolean {
+  if (!professor.ativo && !professor.dataDesligamento) return false;
+  return fracaoDiasCompetencia(professor, competencia) > 0;
+}
+
+function aplicarFracao(l: Omit<Lancamento, 'id'>, fracao: number): Omit<Lancamento, 'id'> {
+  if (fracao === 1) return l;
+  return {
+    ...l,
+    horasMensais: round4(l.horasMensais * fracao),
+    repouso: round4(l.repouso * fracao),
+    horasAtividade: round4(l.horasAtividade * fracao),
+    totalHoras: round4(l.totalHoras * fracao),
+    ajudaCusto: round4(l.ajudaCusto * fracao),
+    totalPagar: round2(l.totalPagar * fracao),
+  };
+}
+
+/**
+ * Gera TODOS os lançamentos do professor na competência (item 5):
+ * - por turma (segmentos válidos), com rateio por admissão/desligamento;
+ * - sem turma válida → salário fixo (coordenador sem turma deixava de gerar
+ *   lançamento e a lista só mascarava o valor);
+ * - professor com turma E salário fixo NÃO duplica (previne duplo pagamento).
+ */
+export function gerarLancamentosProfessor(
+  professor: Professor,
+  segmentos: Segmento[],
+  competencia: string
+): Omit<Lancamento, 'id'>[] {
+  if (!professorVinculadoCompetencia(professor, competencia)) return [];
+
+  const fracao = fracaoDiasCompetencia(professor, competencia);
+  const vinculados = (professor.segmentoIds || [])
+    .map((id) => segmentos.find((s) => s.id === id))
+    .filter((s): s is Segmento => Boolean(s));
+
+  if (vinculados.length > 0) {
+    return vinculados.map((s) => aplicarFracao(gerarLancamento(professor, s, competencia), fracao));
+  }
+
+  const salario = Number(professor.salarioFixo) || 0;
+  if (salario > 0) {
+    return [
+      {
+        professorId: professor.id,
+        segmentoId: '',
+        competencia,
+        horasMensais: 0,
+        repouso: 0,
+        horasAtividade: 0,
+        totalHoras: 0,
+        ajudaCusto: 0,
+        totalPagar: round2(salario * fracao),
+        status: 'aberto',
+      },
+    ];
+  }
+
+  return [];
 }

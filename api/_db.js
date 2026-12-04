@@ -33,6 +33,9 @@ const pool = new pg.Pool({
   idleTimeoutMillis: 10_000,
   connectionTimeoutMillis: 10_000,
   allowExitOnIdle: true,
+  // Item 6 da auditoria: trava consultas travadas (~8s) em vez de deixar
+  // segurar conexão do pool até estourar o timeout do serverless.
+  statement_timeout: 8000,
   ssl: connectionString
     ? {
         rejectUnauthorized: sslRejectUnauthorized,

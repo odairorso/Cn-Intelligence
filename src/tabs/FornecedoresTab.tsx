@@ -194,7 +194,7 @@ const FornecedoresTab = ({ suppliers, transactions, deleteSupplier, setShowNewSu
         </div>
         <button
           onClick={() => setShowNewSupplierModal(true)}
-          className="bg-primary text-background px-5 py-2 rounded-sm text-xs font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary-dark transition-all self-start lg:self-auto"
+          className="bg-primary text-background px-5 py-2 rounded-sm text-xs font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary-dark transition self-start lg:self-auto"
         >
           <UserPlus size={18} /> Novo Fornecedor
         </button>
@@ -425,7 +425,7 @@ const FornecedoresTab = ({ suppliers, transactions, deleteSupplier, setShowNewSu
             <div className="flex gap-3">
               <button
                 onClick={() => setShowMergeModal(false)}
-                className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+                className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
               >
                 Cancelar
               </button>
@@ -444,7 +444,7 @@ const FornecedoresTab = ({ suppliers, transactions, deleteSupplier, setShowNewSu
                     setMerging(false);
                   }
                 }}
-                className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {merging ? 'Unificando...' : 'Confirmar'}
               </button>

@@ -1,4 +1,14 @@
 import { sql } from './_db.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+// Comparação em tempo constante para segredos estáticos (senha da empresa,
+// token legado). O hash SHA-256 prévio evita que timingSafeEqual lance quando
+// os tamanhos diferem — o resultado continua falso, mas em tempo constante.
+export const safeEqual = (a, b) => {
+  const ha = createHash('sha256').update(String(a ?? ''), 'utf8').digest();
+  const hb = createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+  return timingSafeEqual(ha, hb);
+};
 
 // --- Sanitização ---
 export const sanitizeInput = (value) => {
@@ -69,7 +79,11 @@ function checkMemoryRateLimit(key, max) {
   return bucket.count <= max;
 }
 
-export const checkRateLimit = async (req, res) => {
+// opts.failClosed: quando true (rotas de auth), falha do DB de rate limit
+// responde 503 em vez de deixar passar — durante uma indisponibilidade o
+// brute-force não pode ter janela aberta. Fora de auth mantém o fail-open
+// (serverless cold-start não pode bloquear o sistema inteiro).
+export const checkRateLimit = async (req, res, opts = {}) => {
   const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim()
     || req.socket?.remoteAddress
     || 'unknown';
@@ -118,9 +132,12 @@ export const checkRateLimit = async (req, res) => {
 
     return true;
   } catch (e) {
-    // Se o DB falhar, permite a requisição (fail-open)
-    // Importante para serverless em cold-start
     console.error('[rateLimit] Erro:', e.message);
+    if (opts.failClosed) {
+      res.status(503).json({ error: 'Serviço temporariamente indisponível. Tente novamente.' });
+      return false;
+    }
+    // Fail-open apenas fora de rotas de auth (serverless em cold-start)
     return true;
   }
 };

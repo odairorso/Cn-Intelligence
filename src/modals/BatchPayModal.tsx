@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { CreditCard, Calendar, CheckCircle2, DollarSign, X, AlertCircle, Layers } from 'lucide-react';
 import { Bank, Transaction } from '../types';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { cn, todayInputDate } from '../lib/utils';
 
 interface BatchPayModalProps {
@@ -113,7 +114,8 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md overflow-y-auto">
+    <div role="dialog" aria-modal="true" aria-label="Pagamento em lote" className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md overflow-y-auto">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.95, opacity: 0, y: 15 }}
         animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -137,7 +139,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="text-on-surface-variant hover:text-on-surface p-1.5 rounded-lg hover:bg-white/5 transition-all"
+            className="text-on-surface-variant hover:text-on-surface p-1.5 rounded-lg hover:bg-white/5 transition"
             title="Fechar"
           >
             <X size={20} />
@@ -160,7 +162,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
                 return (
                   <div
                     key={tx.id || idx}
-                    className="p-3.5 rounded-xl bg-surface/50 border border-white/5 hover:border-white/15 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="p-3.5 rounded-xl bg-surface/50 border border-white/5 hover:border-white/15 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -254,7 +256,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
           {transactions.length > 1 && (
             <div
               className={cn(
-                "p-4 rounded-xl border transition-all cursor-pointer",
+                "p-4 rounded-xl border transition cursor-pointer",
                 unify
                   ? "bg-primary/10 border-primary/40 shadow-sm shadow-primary/20"
                   : "bg-surface/40 border-white/10 hover:border-white/20"
@@ -332,7 +334,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
                 type="button"
                 onClick={() => setSelectedBank('')}
                 className={cn(
-                  "p-3 rounded-lg border text-left transition-all flex items-center gap-2.5",
+                  "p-3 rounded-lg border text-left transition flex items-center gap-2.5",
                   selectedBank === ''
                     ? "border-primary bg-primary/10 shadow-sm shadow-primary/20"
                     : "border-white/10 hover:border-primary/40 bg-surface/30"
@@ -352,7 +354,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
                     type="button"
                     onClick={() => setSelectedBank(bank.nome)}
                     className={cn(
-                      "p-3 rounded-lg border text-left transition-all flex items-center gap-2.5",
+                      "p-3 rounded-lg border text-left transition flex items-center gap-2.5",
                       selectedBank === bank.nome
                         ? "border-primary bg-primary/10 shadow-sm shadow-primary/20"
                         : "border-white/10 hover:border-primary/40 bg-surface/30"
@@ -377,7 +379,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 px-4 py-3 rounded-lg border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+            className="flex-1 px-4 py-3 rounded-lg border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
           >
             Cancelar
           </button>
@@ -385,7 +387,7 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
             type="button"
             onClick={handleConfirm}
             disabled={selectedBank === null || isSubmitting}
-            className="flex-1 px-4 py-3 rounded-lg bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="flex-1 px-4 py-3 rounded-lg bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             <CheckCircle2 size={16} />
             {isSubmitting

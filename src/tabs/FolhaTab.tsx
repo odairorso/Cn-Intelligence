@@ -34,7 +34,7 @@ export default function FolhaTab() {
               key={t.id}
               onClick={() => startTransition(() => setActiveSubTab(t.id))}
               className={cn(
-                "transition-all duration-200 font-medium text-xs md:text-sm pb-2.5 px-1 border-b-2 cursor-pointer whitespace-nowrap",
+                "transition duration-200 font-medium text-xs md:text-sm pb-2.5 px-1 border-b-2 cursor-pointer whitespace-nowrap",
                 activeSubTab === t.id
                   ? "text-blue-500 border-blue-500 font-bold"
                   : "text-on-surface-variant border-transparent hover:text-on-surface"

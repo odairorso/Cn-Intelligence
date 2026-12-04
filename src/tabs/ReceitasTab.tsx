@@ -196,14 +196,14 @@ const ReceitasTab = ({ transactions, onNewRevenue }: ReceitasTabProps) => {
         </div>
         <button
           onClick={onNewRevenue}
-          className="bg-primary text-background px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-primary-dark transition-all whitespace-nowrap"
+          className="bg-primary text-background px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-primary-dark transition whitespace-nowrap"
         >
           <Plus size={16} /> Nova Receita
         </button>
         <button
           onClick={() => loadReceitasBase(true)}
           disabled={isLoadingReceitas}
-          className="border border-white/10 hover:bg-white/5 text-on-surface px-4 py-2 rounded-lg text-sm font-bold transition-all whitespace-nowrap disabled:opacity-50"
+          className="border border-white/10 hover:bg-white/5 text-on-surface px-4 py-2 rounded-lg text-sm font-bold transition whitespace-nowrap disabled:opacity-50"
           title="Recarregar dados do banco"
         >
           Recarregar
@@ -218,7 +218,7 @@ const ReceitasTab = ({ transactions, onNewRevenue }: ReceitasTabProps) => {
           <p className="text-xl font-bold text-success">
             {totalReceitas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </p>
-          <p className="text-[11px] text-on-surface-variant mt-1">{filteredData.length} lançamentos de receita</p>
+          <p className="text-[11px] text-on-surface-variant mt-1">{filteredData.length.toLocaleString('pt-BR')} lançamentos de receita</p>
         </div>
       </div>
 
@@ -274,7 +274,7 @@ const ReceitasTab = ({ transactions, onNewRevenue }: ReceitasTabProps) => {
         <div className="px-6 py-4 md:px-8 md:py-6 border-b border-white/5 flex justify-between items-center">
           <h4 className="text-base md:text-lg font-bold font-headline">Receitas no Período</h4>
           <span className="text-xs text-on-surface-variant font-bold uppercase tracking-widest">
-            {filteredData.length} registros
+            {filteredData.length.toLocaleString('pt-BR')} registros
           </span>
         </div>
 

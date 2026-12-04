@@ -234,3 +234,58 @@ Após as fases 0-2: direção visual (tipografia, proporção, cor, movimento), 
 - **Persistência monetária adequada**: `NUMERIC(15,2)` + `ROUND(...,2)` na inserção principal, com `Number()` na serialização.
 - **Datas DATE sem fuso**: parser de DATE identidade (`api/_db.js:5`) + `toLocaleDateString(..., {timeZone:'UTC'})` — não desloca um dia.
 - **Governança**: soft delete com `deleted_at`, `audit_logs`, ownership em lote/unificação e dedup por `numero_boleto`/FITID são boas fundações.
+
+---
+
+## 8. Execução — 4 passos solicitados (2026-12-03)
+
+TDD estrito (RED → GREEN) em todos os itens: teste falhando primeiro, pela razão certa, correção mínima, suíte verde.
+
+### 8.1 Passo 4 — Commit da Fase 0 TDD ✅
+
+- `0a98da5` (código + testes da Fase 0) e `f0083ad` (relatório desta auditoria).
+
+### 8.2 Passo 1 — Correções financeiras da Seção 7 ✅
+
+| Item | Evidência GREEN |
+|------|-----------------|
+| D1 importação Excel | `src/lib/importTx.ts` + `tests/import-fixes.test.js` |
+| D2 desconto em título pago | `tests/desconto-fix.test.js` |
+| D3 count/blocked expostos na UI | `src/api.ts`, `src/App.tsx` |
+| D4 transferências não dobram + saldo inicial | `src/lib/relatorioTotais.ts` + 5 vitest + `tests/relatorio-fixes.test.js` |
+| D5 relatório truncado em 2.000 | `maxLimit` 2000→5000 (`api/_handlers/transactions.js:46`) |
+| D6 folha (salário fixo, 0h, competências) | `src/lib/folhaTypes.ts`, `folhaUtils.ts`, `components/folha/*` — 18 vitest |
+| D7 linha digitável (posições + fator 2025) | `src/lib/linhaDigitavel.test.ts` — 6 vitest |
+| D8 dedup do OFX | `tests/ofx-fixes.test.js` — 14 node |
+
+### 8.3 Passo 2 — Fase 1 de segurança ✅
+
+- `tests/fase1-fixes.test.js` **11/11**; `api/_utils.js`, `api/_middlewares/auth.js`, `api/index.js`, `api/_handlers/{users,admin,folha}.js`, `api/_db.js`, `vercel.json`, `FichaCadastroModal.tsx`.
+- Decisão sobre RLS em produção (backup + migração antes de mudar schema): `docs/DECISAO-RLS-2026-12-03.md`.
+- **Disclosure**: os testes de contrato do backend rodam sem harness (supertest + Postgres efêmero é Fase 3) — cobertos aqui por contratos de fonte (`readFileSync`).
+
+### 8.4 Passo 3 — Acabamento visual (gemini-frontend-design) ✅
+
+**Correções mecânicas:** `transition-all`→`transition` (126→0 em 23 arquivos; `BancosTab` usa `transition-[width,background-color] duration-500`); `text-[9px]`→`text-[11px]` em massa (8 arquivos, 0 restantes); em-dashes corrigidos só na copy visível (7); `AnimatedNumber` com guard `prefers-reduced-motion`.
+
+**Rodapé/login — honestidade:** links mortos (Privacy/Terms/System Status) removidos; claim "Dados atualizados em tempo real" removido; `© 2025`→`© {new Date().getFullYear()}` (App.tsx + AuthGuard); telemetria fake "CN Intelligence Security Protocol v2.7" removida; copy de Configurações "em futuras atualizações" → "Cadastre os gestores com acesso ao sistema e gerencie as permissões de cada um."
+
+**Números pt-BR:** legendas/contagens com `toLocaleString('pt-BR')`. **`count_pagos` chega como string em runtime** (pg devolve `COUNT` bigint como string) apesar de `api.ts:265` declarar `number` — corrigido com `Number()` nas 3 entradas de `statusChartData` (`DashboardTab:153-155`).
+
+**Acessibilidade — decisão de escopo:** conversão total dos 11 modais custom para o kit Radix foi **rejeitada por risco alto** (refatoração ampla em código de produção sem harness de UI). Em vez disso, criado `src/components/ui/DialogA11y.tsx` — Esc só no diálogo do topo, trap de Tab, foco inicial e restauração ao gatilho — aplicado aos 11 modais de `src/modals/` com `role="dialog" aria-modal aria-label`. Os 3 modais da folha já usam o kit Radix (que garante o mesmo). **Teste real no navegador: 3/3** (foco entra / Esc fecha / foco volta ao gatilho).
+
+**Survey Playwright (7 abas, desktop): 0 botões sem nome.** `aria-label` adicionado ao sino de notificações, à paginação ("Página anterior"/"Próxima página"), ao Edit/X de empresas, ao X do plano de contas e ao X de padrões de boleto.
+
+**Decisões registradas:**
+- `uppercase` em massa mantido como identidade visual do produto.
+- Piso de 13 px da skill vs. densidade de dashboard: mantidos 10–12 px como passo compacto (tensão divulgada em vez de silenciosamente resolvida).
+- Estados loading/empty: apenas passada leve (sem redesign).
+
+**Itens sinalizados, NÃO corrigidos (fora do escopo dos 4 passos):**
+- Inconsistência de dados/domínio: chip "Pendentes 0" vs. legenda "20" — divergência de fonte (KPIs vs. `statusChartData`), não de formatação.
+- Eixo de gráfico "R$ 3000k" mantido (formato `compact` do recharts).
+
+### 8.5 Verificação final (Passo 3)
+
+- `npm run lint` (tsc `--noEmit`) limpo; `npm run test:all` verde (**65 node + 55 vitest, 0 falhas**) 2×; `vite build` ✓ (13,11 s).
+- Verificação visual Playwright/Chrome headless (desktop 1440×900 + mobile 390×844): rodapé `© 2026` sem links mortos; `1.547 lançamentos` e `Pagos: 16.077` agrupados; gráficos de Receitas renderizando (espera ≥ 2 s — animação do recharts); copy de Configurações corrigida; nav mobile 11 px sem estouro.

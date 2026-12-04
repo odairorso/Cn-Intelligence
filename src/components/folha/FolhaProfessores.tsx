@@ -500,7 +500,7 @@ export default function FolhaProfessores() {
                 <Input id="dataAdmissao" type="date" value={dataAdmissao} onChange={(e) => setDataAdmissao(e.target.value)} className="bg-background border-surface-variant text-on-surface" />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="salarioFixo" className="text-on-surface-variant text-xs">Salário Fixo Mensal (R$) <span className="text-on-surface-variant/60">— deixe 0 para professores por hora</span></Label>
+                <Label htmlFor="salarioFixo" className="text-on-surface-variant text-xs">Salário Fixo Mensal (R$): <span className="text-on-surface-variant/60">deixe 0 para professores por hora</span></Label>
                 <Input id="salarioFixo" type="number" placeholder="0,00" value={salarioFixo} onChange={(e) => setSalarioFixo(e.target.value)} className="bg-background border-surface-variant text-on-surface" />
               </div>
             </div>

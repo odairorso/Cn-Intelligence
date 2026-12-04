@@ -1,7 +1,7 @@
 // --- Inicialização super rápida sem dependências externas ---
 import jwt from 'jsonwebtoken';
 import { setCors, dbStorage, sql } from './_db.js';
-import { checkRateLimit, sanitizeObject } from './_utils.js';
+import { checkRateLimit, sanitizeObject, safeEqual } from './_utils.js';
 import { authMiddleware, verifyToken } from './_middlewares/auth.js';
 import bcrypt from 'bcryptjs';
 
@@ -28,6 +28,24 @@ if (!APP_PASSWORD) {
 const generateToken = (payload) => {
   if (!JWT_SECRET) return null;
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+};
+
+// Validação do id_token do Google via POST: o GET colocava o token na query
+// string, que vaza em logs de proxy/CDN. AbortController limita a 5s para o
+// login não ficar pendurado quando o Google não responde.
+const fetchGoogleTokenInfo = async (credential) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    return await fetch('https://oauth2.googleapis.com/tokeninfo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `id_token=${encodeURIComponent(credential)}`,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 const buildAuthCookie = (req, token, maxAgeSeconds = 604800) => {
@@ -66,8 +84,10 @@ export default async function handler(req, res) {
   // ── Rate Limit para rotas de autenticação (anti-brute-force) ──
   const isAuthRoute = route === 'login' || route === 'auth-login' || route === 'auth-register' || route === 'auth-google' || route === 'auth-google-register';
   if (isAuthRoute) {
-    const limitOk = await checkRateLimit(req, res);
-    if (!limitOk) return; // checkRateLimit já enviou a resposta 429
+    // failClosed: se o DB de rate limit estiver fora, bloqueia em vez de
+    // deixar a janela de brute-force aberta.
+    const limitOk = await checkRateLimit(req, res, { failClosed: true });
+    if (!limitOk) return; // checkRateLimit já enviou a resposta 429/503
   }
 
   // ── Lógica de Login Isolada e Imediata ──────────────────
@@ -105,14 +125,14 @@ export default async function handler(req, res) {
     if (user) {
       // Usuário criado só com Google não tem senha: compareSync lançava exceção
       // e derrubava a função com 500 em vez de negar o login.
-      isValid = Boolean(user.password_hash) && bcrypt.compareSync(password, user.password_hash);
+      isValid = Boolean(user.password_hash) && (await bcrypt.compare(password, user.password_hash));
       if (isValid) {
         userPayload = { uid: APP_UID, email: user.email, name: user.name, role: user.role };
       }
     } else {
       // Fallback para admin padrão via env
       const defaultEmail = APP_EMAIL || 'user@cn.com';
-      if (APP_PASSWORD && email.toLowerCase().trim() === defaultEmail.toLowerCase().trim() && password === APP_PASSWORD) {
+      if (APP_PASSWORD && email.toLowerCase().trim() === defaultEmail.toLowerCase().trim() && safeEqual(password, APP_PASSWORD)) {
         isValid = true;
         userPayload = { uid: APP_UID, email: defaultEmail, name: 'Administrador', role: 'admin' };
       }
@@ -161,7 +181,7 @@ export default async function handler(req, res) {
         return res.status(403).json({ error: 'Cadastro de novos usuários não permitido. Entre em contato com o administrador.' });
       }
 
-      const passwordHash = bcrypt.hashSync(password, 10);
+      const passwordHash = await bcrypt.hash(password, 10);
       const role = 'admin'; // Primeiro acesso é sempre admin
 
       await sql`
@@ -192,7 +212,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const googleRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${credential}`);
+      const googleRes = await fetchGoogleTokenInfo(credential);
       if (!googleRes.ok) {
         return res.status(400).json({ error: 'Token do Google inválido ou expirado.' });
       }
@@ -251,14 +271,14 @@ export default async function handler(req, res) {
     if (!APP_PASSWORD) {
       return res.status(503).json({ error: 'Cadastro pelo Google desabilitado. Entre em contato com o administrador.' });
     }
-    if (typeof companyPassword !== 'string' || companyPassword !== APP_PASSWORD) {
+    if (typeof companyPassword !== 'string' || !safeEqual(companyPassword, APP_PASSWORD)) {
       return res.status(403).json({ error: 'Senha da empresa inválida. Entre em contato com o administrador.' });
     }
 
     const safeName = (name || 'Usuário Google').trim();
 
     try {
-      const googleRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${credential}`);
+      const googleRes = await fetchGoogleTokenInfo(credential);
       if (!googleRes.ok) {
         return res.status(400).json({ error: 'Token do Google inválido ou expirado.' });
       }
@@ -341,8 +361,9 @@ export default async function handler(req, res) {
 
   return dbStorage.run({ uid: req.authUid, role: req.authRole }, async () => {
     try {
-      // Rate limiting (após auth para não bloquear login)
-      if (!(await checkRateLimit(req, res))) return;
+      // Rate limiting (após auth para não bloquear login). Rotas de auth já
+      // foram cobradas no topo com failClosed — não cobrar duas vezes.
+      if (!isAuthRoute && !(await checkRateLimit(req, res))) return;
 
       // Carregamento Dinâmico (Lazy Load)
       switch (route) {

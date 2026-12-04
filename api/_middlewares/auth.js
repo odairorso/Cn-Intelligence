@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { safeEqual } from '../_utils.js';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
@@ -28,7 +29,9 @@ export const verifyToken = (req) => {
   if (!token) return null;
   try {
     if (!JWT_SECRET) return null;
-    return jwt.verify(token, JWT_SECRET);
+    // algorithms fixado: impede ataque de confusão de algoritmo (aceitar
+    // HS256-forgeado assinado com o próprio segredo público, ou none).
+    return jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch { return null; }
 };
 
@@ -54,7 +57,7 @@ export function authMiddleware(req, res, next) {
   const securityToken = req.headers['x-cn-security'];
   const EXPECTED_TOKEN = process.env.SECURITY_TOKEN;
 
-  if (legacyEnabled && EXPECTED_TOKEN && securityToken === EXPECTED_TOKEN) {
+  if (legacyEnabled && EXPECTED_TOKEN && safeEqual(securityToken, EXPECTED_TOKEN)) {
     req.authUid = process.env.APP_UID || 'odair';
     req.authRole = 'admin';
     if (typeof next === 'function') next();

@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Transaction, TransactionStatus, ContaContabil } from '../types';
 import { cn, isRevenueTransaction, normalizeCompanyKey, dateSortKey, formatBRL, stripAccents, matchesAccountType, escapeHtml } from '../lib/utils';
+import { calcularTotaisRelatorio } from '../lib/relatorioTotais';
 import { DEFAULT_COMPANIES } from '../lib/constants';
 import { api } from '../api';
 import { Printer, Search, ChevronDown } from 'lucide-react';
+
+// Item 3 da auditoria: o backend limita a resposta; o relatório pede o máximo
+// e avisa na UI quando o corte é atingido (totais/PDF podem ficar incompletos).
+const RELATORIO_LIMITE_REGISTROS = 5000;
 
 interface RelatoriosTabProps {
   transactions: Transaction[];
@@ -162,7 +167,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
       setLoading(true);
       try {
         const data = await api.getTransactions(
-          5000,
+          RELATORIO_LIMITE_REGISTROS,
           0,
           queryYear,
           queryMonth,
@@ -308,62 +313,11 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
     return filteredData.slice(0, displayLimit);
   }, [filteredData, displayLimit]);
 
-  const periodTotals = useMemo(() => {
-    let total = 0;
-    let totalReceitas = 0;
-    let totalDespesas = 0;
-    let jurosTotal = 0;
-
-    let realizadoTotal = 0;
-    let realizadoReceitas = 0;
-    let realizadoDespesas = 0;
-
-    let naoPagoCount = 0;
-    let naoPagoReceitas = 0;
-    let naoPagoDespesas = 0;
-    let naoPagoReceitasCount = 0;
-    let naoPagoDespesasCount = 0;
-
-    for (const tx of filteredData) {
-      const isRev = tx.tipo === 'RECEITA' || (tx.tipo !== 'DESPESA' && isRevenueTransaction(tx));
-      const valorTotal = Number(tx.valor) + Number(tx.juros || 0);
-      const isPago = effectiveStatus(tx) === 'PAGO';
-      
-      if (isRev) {
-        totalReceitas += valorTotal;
-        total += valorTotal;
-        if (isPago) {
-          realizadoReceitas += valorTotal;
-          realizadoTotal += valorTotal;
-        } else {
-          naoPagoCount += 1;
-          naoPagoReceitasCount += 1;
-          naoPagoReceitas += valorTotal;
-        }
-      } else {
-        totalDespesas += valorTotal;
-        total -= valorTotal;
-        if (isPago) {
-          realizadoDespesas += valorTotal;
-          realizadoTotal -= valorTotal;
-        } else {
-          naoPagoCount += 1;
-          naoPagoDespesasCount += 1;
-          naoPagoDespesas += valorTotal;
-        }
-      }
-      jurosTotal += Number(tx.juros || 0);
-    }
-    return { 
-      total, totalReceitas, totalDespesas, jurosTotal, 
-      realizadoTotal, realizadoReceitas, realizadoDespesas,
-      naoPagoCount,
-      naoPagoReceitas, naoPagoDespesas,
-      naoPagoReceitasCount, naoPagoDespesasCount,
-      naoPagoSaldo: naoPagoReceitas - naoPagoDespesas,
-      count: filteredData.length 
-    };
-  }, [filteredData, globalStats, selectedYear, selectedMonth, selectedCompany, selectedTipo, selectedStatus, selectedContaContabil]);
+  // Item 2: totais do período em lib pura (transferências fora dos somatórios).
+  const periodTotals = useMemo(
+    () => calcularTotaisRelatorio(filteredData, todayKey),
+    [filteredData, todayKey],
+  );
 
   const monthLabel = useMemo(() => {
     const months: Record<string, string> = { '01': 'Janeiro', '02': 'Fevereiro', '03': 'Março', '04': 'Abril', '05': 'Maio', '06': 'Junho', '07': 'Julho', '08': 'Agosto', '09': 'Setembro', '10': 'Outubro', '11': 'Novembro', '12': 'Dezembro' };
@@ -555,7 +509,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
         <td style="padding:6px 8px;text-align:right;color:#ef4444;font-size:8.5pt">${periodTotals.jurosTotal > 0 ? periodTotals.jurosTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '-'}</td>
         <td style="padding:6px 8px;text-align:right;font-size:11pt;color:${periodTotals.total >= 0 ? '#10b981' : '#ef4444'}">
           ${periodTotals.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-          <div style="font-size:7.5pt;color:#64748b;font-weight:700;">SALDO PREVISTO FINAL</div>
+          <div style="font-size:7.5pt;color:#64748b;font-weight:700;">RESULTADO PREVISTO DO PERÍODO</div>
         </td>
         <td style="padding:6px 8px;text-align:center;font-size:7.5pt;color:#64748b">${periodTotals.count} registros</td>
       </tr>
@@ -800,7 +754,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
           )}
         </div>
         <div className="flex-grow">
-          <div className="bg-surface-variant/20 flex items-center px-4 py-2 rounded-lg border border-white/10 focus-within:border-primary transition-all">
+          <div className="bg-surface-variant/20 flex items-center px-4 py-2 rounded-lg border border-white/10 focus-within:border-primary transition">
             <Search size={16} className="text-on-surface-variant" />
             <input
               type="text"
@@ -813,26 +767,26 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
         </div>
         <button
           onClick={handlePrint}
-          className="bg-primary text-background px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-primary-dark transition-all whitespace-nowrap"
+          className="bg-primary text-background px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 hover:bg-primary-dark transition whitespace-nowrap"
         >
           <Printer size={16} /> Imprimir / PDF
         </button>
         <div className="flex gap-6 text-right">
           <div className="flex flex-col">
-            <p className="text-[10px] font-bold text-on-surface-variant uppercase">Saldo Realizado (Caixa)</p>
+            <p className="text-[10px] font-bold text-on-surface-variant uppercase">Resultado Realizado no Período</p>
             <p className={cn("text-lg font-bold", periodTotals.realizadoTotal >= 0 ? "text-primary" : "text-tertiary")}>
               {periodTotals.realizadoTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </p>
           </div>
           <div className="flex flex-col">
-            <p className="text-[10px] font-bold text-on-surface-variant uppercase">Saldo Previsto (Final)</p>
+            <p className="text-[10px] font-bold text-on-surface-variant uppercase">Resultado Previsto no Período</p>
             <p className={cn(
               "text-lg font-bold",
               periodTotals.naoPagoCount > 0 ? "text-secondary" : (periodTotals.total >= 0 ? "text-primary" : "text-tertiary")
             )}>
               {periodTotals.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </p>
-            <p className="text-[9px] text-on-surface-variant font-medium">{periodTotals.count} lançamentos</p>
+            <p className="text-[11px] text-on-surface-variant font-medium">{periodTotals.count} lançamentos</p>
           </div>
         </div>
       </div>
@@ -846,6 +800,12 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
             {filteredData.length} registros
           </span>
         </div>
+
+        {reportTransactions.length >= RELATORIO_LIMITE_REGISTROS && (
+          <div className="px-6 py-3 bg-amber-500/10 border-b border-amber-500/30 text-amber-200 text-xs font-bold">
+            Limite de {RELATORIO_LIMITE_REGISTROS.toLocaleString('pt-BR')} registros atingido: o período pode conter mais lançamentos; totais, contagens e o PDF podem estar incompletos.
+          </div>
+        )}
 
         {/* Mobile: cards */}
         <div className="divide-y divide-white/5 md:hidden">
@@ -924,7 +884,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
                       <td className="px-3 py-4 text-on-surface-variant text-xs">{i + 1}</td>
                       <td className="px-3 py-4">
                         <span className={cn(
-                          "text-[9px] font-black px-2 py-0.5 rounded border uppercase tracking-widest",
+                          "text-[11px] font-black px-2 py-0.5 rounded border uppercase tracking-widest",
                           isRev ? "bg-success/20 text-success border-success/30" : "bg-primary/20 text-primary border-primary/30"
                         )}>
                           {isRev ? 'Receita' : 'Despesa'}
@@ -980,7 +940,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
             <button
               type="button"
               onClick={() => setDisplayLimit(prev => prev + 100)}
-              className="px-4 py-1.5 text-xs font-bold bg-surface border border-white/10 hover:border-primary text-primary rounded-lg transition-all"
+              className="px-4 py-1.5 text-xs font-bold bg-surface border border-white/10 hover:border-primary text-primary rounded-lg transition"
             >
               Carregar mais 100 registros
             </button>
@@ -1038,10 +998,10 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
                 </div>
               )}
 
-              {/* Right Column: Saldo Final Líquido (Previsto) and count */}
+              {/* Right Column: Resultado Líquido do Período (Previsto) and count */}
               <div className="flex items-center justify-between lg:justify-end gap-6 border-t lg:border-t-0 lg:border-l border-white/10 pt-4 lg:pt-0 lg:pl-6 bg-white/[0.02] lg:bg-transparent p-4 lg:p-0 rounded-lg lg:rounded-none">
                 <div className="text-left lg:text-right">
-                  <p className="text-[10px] uppercase text-on-surface-variant mb-1 font-bold">Saldo Final Líquido (Previsto)</p>
+                  <p className="text-[10px] uppercase text-on-surface-variant mb-1 font-bold">Resultado Líquido do Período (Previsto)</p>
                   <div className={cn(
                     "text-2xl md:text-3xl font-black tracking-tighter",
                     periodTotals.total >= 0 ? "text-primary" : "text-tertiary"

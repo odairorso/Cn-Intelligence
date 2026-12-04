@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { api } from '../api';
 import { Supplier } from '../types';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { formatCnpjCpf, normalizeSupplierName } from '../lib/utils';
 
 interface NewSupplierModalProps {
@@ -71,7 +72,8 @@ const NewSupplierModal = ({ suppliers = [], setShowNewSupplierModal, onSuccess }
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" aria-label="Novo fornecedor" className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+      <DialogA11y onClose={() => setShowNewSupplierModal(false)} />
       <motion.div
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -84,7 +86,7 @@ const NewSupplierModal = ({ suppliers = [], setShowNewSupplierModal, onSuccess }
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Nome do Fornecedor</label>
               <input
                 type="text" required
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition"
                 value={formData.nome}
                 onChange={e => setFormData({ ...formData, nome: e.target.value })}
               />
@@ -197,14 +199,14 @@ const NewSupplierModal = ({ suppliers = [], setShowNewSupplierModal, onSuccess }
             <button
               type="button"
               onClick={() => setShowNewSupplierModal(false)}
-              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={Boolean(duplicateSupplier)}
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Cadastrar Fornecedor
             </button>

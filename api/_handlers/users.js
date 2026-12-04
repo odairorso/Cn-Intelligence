@@ -40,8 +40,8 @@ export async function handleUsers(req, res) {
           return res.status(400).json({ error: 'Este e-mail já está cadastrado.' });
         }
 
-        // Criptografa a senha
-        const hash = bcrypt.hashSync(password, 10);
+        // Criptografa a senha (assíncrono: não bloqueia o event loop)
+        const hash = await bcrypt.hash(password, 10);
 
         // Insere o novo usuário
         await sql`
@@ -61,7 +61,7 @@ export async function handleUsers(req, res) {
 
         // Busca o usuário para verificação
         const users = await sql`
-          SELECT email FROM portal_users WHERE id = ${id}
+          SELECT email, role FROM portal_users WHERE id = ${id}
         `;
         if (!users || users.length === 0) {
           return res.status(404).json({ error: 'Usuário não encontrado.' });
@@ -72,6 +72,15 @@ export async function handleUsers(req, res) {
         // Impede de excluir o próprio usuário conectado
         if (user.email.toLowerCase() === decoded.email.toLowerCase()) {
           return res.status(400).json({ error: 'Você não pode excluir a sua própria conta administrador.' });
+        }
+
+        // Impede de excluir o último administrador (sem admin o portal fica
+        // sem ninguém capaz de gerenciar usuários).
+        if (user.role === 'admin') {
+          const admins = await sql`SELECT COUNT(*)::int AS count FROM portal_users WHERE role = 'admin'`;
+          if ((admins[0]?.count ?? 0) <= 1) {
+            return res.status(400).json({ error: 'Não é possível excluir o último administrador.' });
+          }
         }
 
         // Executa a exclusão

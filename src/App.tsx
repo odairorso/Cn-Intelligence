@@ -18,6 +18,7 @@ import {
   isSupplierMatch, isRevenueTransaction, matchesAccountType, formatBRL, todayInputDate, parseMoneyToNumber,
 } from './lib/utils';
 import { DEFAULT_COMPANIES } from './lib/constants';
+import { COLUNAS_OPERACAO, inferirTipoLinha, montarMensagemImportacao } from './lib/importTx';
 import { GlobalSearch } from './components/GlobalSearch';
 import { AuthGuard } from './components/AuthGuard';
 import {
@@ -1152,6 +1153,13 @@ export default function App() {
         let supBatch: Omit<Supplier, 'id'>[] = [];
         let totalImported = 0;
         let totalFinanceiro = 0;
+        // Contagens REAIS: o que o servidor criou (count/blocked), o que falhou
+        // no envio e o que foi classificado pelo padrão por falta de coluna de
+        // tipo — a mensagem final nunca pode contar linhas só mapeadas.
+        let totalServidor = 0;
+        let totalBloqueado = 0;
+        let totalFalha = 0;
+        let totalTipoPadrao = 0;
 
         for (const row of allDataMatrix) {
           const fornecedorFromCode = (() => {
@@ -1234,23 +1242,18 @@ export default function App() {
 
           const pagamentoDate = pagamentoDateRaw || (fileIsMovimento ? vencimentoDate : undefined);
 
-          let tipo: Transaction['tipo'] | undefined = undefined;
-          const concOp = String(getRowValue(row, ['CONC_OPERACAO', 'OPERACAO', 'OPERAÇÃO', 'TIPO_LANC']) || '').trim();
-          let finalValor = sanitizedValor;
-
-          if ((!rawValor || finalValor === 0) && (creditoVal > 0 || debitoVal > 0)) {
-            if (creditoVal > 0) {
-              finalValor = creditoVal;
-              tipo = 'RECEITA';
-            } else {
-              finalValor = debitoVal;
-              tipo = 'DESPESA';
-            }
-          } else if (concOp === '+') {
-            tipo = 'RECEITA';
-          } else if (concOp === '-') {
-            tipo = 'DESPESA';
-          }
+          // Nunca envia `tipo` indefinido: o enum do lote rejeitava a linha e
+          // derrubava o lote inteiro (400), descartado em silêncio pelo catch.
+          // Regras (coluna → sinal → padrão DESPESA) em src/lib/importTx.ts.
+          const inferred = inferirTipoLinha({
+            valor: sanitizedValor,
+            credito: creditoVal,
+            debito: debitoVal,
+            operacao: getRowValue(row, [...COLUNAS_OPERACAO]),
+          });
+          const tipo = inferred.tipo;
+          const finalValor = inferred.valor;
+          if (inferred.semSinal) totalTipoPadrao++;
 
           const rawStatus = String(getRowValue(row, ['STATUS', 'SITUAÇÃO', 'SITUACAO', 'PAGO', 'SIT 2']) || '').toUpperCase();
           let status: TransactionStatus = 'PENDENTE';
@@ -1313,12 +1316,16 @@ export default function App() {
 
           // Lotes menores e usar await com try-catch individual por lote para evitar queda
           if (txBatch.length >= txBatchSize) {
+            const loteSize = txBatch.length;
             try {
-              console.log(`Enviando lote de ${txBatch.length} transações...`);
-              await api.createTransactionsBatch(txBatch);
+              console.log(`Enviando lote de ${loteSize} transações...`);
+              const r = await api.createTransactionsBatch(txBatch);
+              totalServidor += r?.count ?? loteSize;
+              totalBloqueado += r?.blocked ?? 0;
               txBatch = [];
             } catch (err) {
               console.error('Erro no lote de transações', err);
+              totalFalha += loteSize;
               txBatch = [];
             }
           }
@@ -1337,10 +1344,16 @@ export default function App() {
 
         // Lotes finais
         if (txBatch.length > 0) {
+          const loteSize = txBatch.length;
           try {
-            console.log(`Enviando lote final de ${txBatch.length} transações...`);
-            await api.createTransactionsBatch(txBatch);
-          } catch (err) { console.error(err); }
+            console.log(`Enviando lote final de ${loteSize} transações...`);
+            const r = await api.createTransactionsBatch(txBatch);
+            totalServidor += r?.count ?? loteSize;
+            totalBloqueado += r?.blocked ?? 0;
+          } catch (err) {
+            console.error(err);
+            totalFalha += loteSize;
+          }
         }
         if (supBatch.length > 0) {
           try {
@@ -1348,7 +1361,13 @@ export default function App() {
           } catch (err) { console.error(err); }
         }
 
-        showNotification(`${totalImported} lançamentos processados na importação!`, 'success');
+        const msgImport = montarMensagemImportacao({
+          importados: totalServidor,
+          bloqueados: totalBloqueado,
+          falha: totalFalha,
+          tipoPadrao: totalTipoPadrao,
+        });
+        showNotification(msgImport.mensagem, msgImport.nivel);
         fetchTransactions();
         fetchSuppliers(true);
       } catch (err) {
@@ -1469,7 +1488,7 @@ export default function App() {
           <div className="w-48 hover:bg-surface-variant/60 rounded-full overflow-hidden">
             <div className="h-full bg-primary rounded-full animate-[loading_1.2s_ease-in-out_infinite]" style={{ width: '60%', animation: 'pulse 1.2s ease-in-out infinite' }} />
           </div>
-          <p className="text-xs text-on-surface-variant/50 uppercase tracking-widest font-bold">Carregando dados...</p>
+          <p className="text-xs text-on-surface-variant/60 font-medium">Carregando dados...</p>
         </div>
         {/* Skeleton cards */}
         <div className="grid grid-cols-3 gap-4 w-full max-w-2xl px-8 mt-4">
@@ -1519,43 +1538,43 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('fornecedores')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'fornecedores' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'fornecedores' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Fornecedores
             </button>
             <button
               onClick={() => setActiveTab('relatorios')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'relatorios' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'relatorios' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Relatórios
             </button>
             <button
               onClick={() => setActiveTab('receitas')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'receitas' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'receitas' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Receitas
             </button>
             <button
               onClick={() => setActiveTab('bancos')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'bancos' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'bancos' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Bancos
             </button>
             <button
               onClick={() => setActiveTab('extrato')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'extrato' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'extrato' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Extrato OFX
             </button>
             <button
               onClick={() => setActiveTab('configuracoes')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'configuracoes' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'configuracoes' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Configurações
             </button>
             <button
               onClick={() => setActiveTab('folha')}
-              className={cn("transition-all duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'folha' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'folha' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
               Folha
             </button>
@@ -1630,7 +1649,7 @@ export default function App() {
           >
             <X size={20} />
           </button>
-          <button className="p-2 text-on-surface-variant hover:bg-surface-variant/40 rounded-full transition-colors hidden sm:block">
+          <button aria-label="Notificações" className="p-2 text-on-surface-variant hover:bg-surface-variant/40 rounded-full transition-colors hidden sm:block">
             <Bell size={20} />
           </button>
         </div>
@@ -1640,59 +1659,59 @@ export default function App() {
       <nav className="lg:hidden fixed bottom-6 left-6 right-6 bg-surface/90 backdrop-blur-xl border z-50 flex justify-around items-center py-4 px-4 rounded-2xl" style={{ borderColor: 'var(--hairline-strong)', boxShadow: 'inset 0 1px 0 var(--hairline), var(--shadow-float)' }}>
         <button
           onClick={() => setActiveTab('dashboard')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'dashboard' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'dashboard' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <LayoutDashboard size={22} strokeWidth={activeTab === 'dashboard' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Dash</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Dash</span>
         </button>
         <button
           onClick={() => setActiveTab('lancamentos')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'lancamentos' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'lancamentos' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <FileText size={22} strokeWidth={activeTab === 'lancamentos' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Lanç</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Lanç</span>
         </button>
         <button
           onClick={() => setActiveTab('fornecedores')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'fornecedores' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'fornecedores' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <Building2 size={22} strokeWidth={activeTab === 'fornecedores' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Forn</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Forn</span>
         </button>
         <button
           onClick={() => setActiveTab('relatorios')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'relatorios' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'relatorios' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <BarChart3 size={22} strokeWidth={activeTab === 'relatorios' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Relat</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Relat</span>
         </button>
         <button
           onClick={() => setActiveTab('receitas')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'receitas' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'receitas' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <Wallet size={22} strokeWidth={activeTab === 'receitas' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Rec</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Rec</span>
         </button>
         <button
           onClick={() => setActiveTab('bancos')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'bancos' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'bancos' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <CreditCard size={22} strokeWidth={activeTab === 'bancos' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Bancos</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Bancos</span>
         </button>
         <button
           onClick={() => setActiveTab('extrato')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'extrato' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'extrato' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <Download size={22} strokeWidth={activeTab === 'extrato' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">OFX</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">OFX</span>
         </button>
         <button
           onClick={() => setActiveTab('configuracoes')}
-          className={cn("flex flex-col items-center gap-1 transition-all", activeTab === 'configuracoes' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'configuracoes' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
         >
           <Settings size={22} strokeWidth={activeTab === 'configuracoes' ? 3 : 2} />
-          <span className="text-[9px] font-black uppercase tracking-tighter">Config</span>
+          <span className="text-[11px] font-black uppercase tracking-tighter">Config</span>
         </button>
       </nav>
 
@@ -1730,7 +1749,7 @@ export default function App() {
                 <button
                   onClick={() => pdfInputRef.current?.click()}
                   disabled={isProcessingPdf}
-                  className="bg-primary/15 text-primary px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-primary/25 transition-all border border-primary/25 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="bg-primary/15 text-primary px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-primary/25 transition border border-primary/25 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isProcessingPdf ? <Loader2 size={18} className="animate-spin" /> : <FileUp size={18} />}
                   Importar Boletos PDF
@@ -1747,13 +1766,13 @@ export default function App() {
             )}
             <button
               onClick={() => setShowTransferModal(true)}
-              className="bg-secondary/15 text-secondary px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-secondary/25 transition-all border border-secondary/25"
+              className="bg-secondary/15 text-secondary px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-secondary/25 transition border border-secondary/25"
             >
               <Merge size={18} /> Transferência
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="bg-surface-variant/20 text-on-surface px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-surface-variant/40 transition-all border border-surface-variant"
+              className="bg-surface-variant/20 text-on-surface px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-surface-variant/40 transition border border-surface-variant"
             >
               <FileSpreadsheet size={18} className="text-primary" /> Importar CSV
             </button>
@@ -1853,7 +1872,7 @@ export default function App() {
                 <div className="space-y-2">
                   <h3 className="text-xl font-bold">Configurações do Sistema</h3>
                   <p className="text-on-surface-variant max-w-md mx-auto">
-                    Aqui você poderá gerenciar usuários, permissões e integrações bancárias em futuras atualizações.
+                    Cadastre os gestores com acesso ao sistema e gerencie as permissões de cada um.
                   </p>
                 </div>
 
@@ -1913,7 +1932,7 @@ export default function App() {
                           <button
                             type="submit"
                             disabled={creatingPortalUser}
-                            className="w-full bg-primary text-background py-3 rounded-xl text-xs font-black uppercase tracking-[0.1em] hover:bg-primary-dark transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+                            className="w-full bg-primary text-background py-3 rounded-xl text-xs font-black uppercase tracking-[0.1em] hover:bg-primary-dark transition disabled:opacity-50 flex items-center justify-center gap-2"
                           >
                             {creatingPortalUser ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus size={16} />}
                             {creatingPortalUser ? 'Salvando...' : 'Cadastrar Gestor'}
@@ -1935,19 +1954,19 @@ export default function App() {
                         ) : (
                           <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
                             {portalUsers.map((u) => (
-                              <div key={u.id} className="flex items-center justify-between p-3 rounded-xl bg-surface-variant/20 border border-surface-variant/40 hover:border-surface-variant transition-all">
+                              <div key={u.id} className="flex items-center justify-between p-3 rounded-xl bg-surface-variant/20 border border-surface-variant/40 hover:border-surface-variant transition">
                                 <div className="space-y-0.5">
                                   <p className="text-xs font-bold text-white flex items-center gap-2">
                                     {u.name}
                                     {u.role === 'admin' && (
-                                      <span className="bg-primary/20 text-primary border border-primary/20 text-[9px] px-1.5 py-0.5 rounded-md font-bold uppercase">Admin</span>
+                                      <span className="bg-primary/20 text-primary border border-primary/20 text-[11px] px-1.5 py-0.5 rounded-md font-bold uppercase">Admin</span>
                                     )}
                                   </p>
                                   <p className="text-[10px] text-on-surface-variant">{u.email}</p>
                                 </div>
                                 <button
                                   onClick={() => handleDeletePortalUser(u.id)}
-                                  className="text-tertiary/60 hover:text-tertiary hover:bg-tertiary/10 p-2 rounded-lg transition-all"
+                                  className="text-tertiary/60 hover:text-tertiary hover:bg-tertiary/10 p-2 rounded-lg transition"
                                   title="Excluir gestor"
                                 >
                                   <Trash2 size={16} />
@@ -1967,7 +1986,7 @@ export default function App() {
                     <div className="glass-card p-4">
                       <p className="text-[11px] text-on-surface-variant mb-3">Logo exibida no topo do sistema.</p>
                       <div className="flex items-center justify-center gap-3">
-                        <label className="bg-primary/10 text-primary px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-primary/20 transition-all border border-primary/20 cursor-pointer">
+                        <label className="bg-primary/10 text-primary px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-primary/20 transition border border-primary/20 cursor-pointer">
                           <Upload size={14} /> Subir Logo
                           <input
                             type="file"
@@ -1979,7 +1998,7 @@ export default function App() {
                         {brandLogo && (
                           <button
                             onClick={clearLogo}
-                            className="bg-tertiary/10 text-tertiary px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-tertiary/20 transition-all border border-tertiary/20"
+                            className="bg-tertiary/10 text-tertiary px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 hover:bg-tertiary/20 transition border border-tertiary/20"
                           >
                             <X size={14} /> Remover
                           </button>
@@ -2015,7 +2034,7 @@ export default function App() {
                       </div>
                       <button
                         onClick={handleExportBackup}
-                        className="w-full bg-primary/20 text-primary px-4 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 hover:bg-primary/30 transition-all border border-primary/30"
+                        className="w-full bg-primary/20 text-primary px-4 py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 hover:bg-primary/30 transition border border-primary/30"
                       >
                         <Download size={18} /> Exportar Backup Agora
                       </button>
@@ -2041,7 +2060,7 @@ export default function App() {
                         />
                         <button
                           onClick={() => addCompanyOption(newCompanyName)}
-                          className="bg-secondary/20 text-secondary px-4 py-2 rounded-lg text-xs font-bold border border-secondary/30 hover:bg-secondary/30 transition-all"
+                          className="bg-secondary/20 text-secondary px-4 py-2 rounded-lg text-xs font-bold border border-secondary/30 hover:bg-secondary/30 transition"
                         >
                           Adicionar
                         </button>
@@ -2077,12 +2096,14 @@ export default function App() {
                                 <span>{company}</span>
                                 <button
                                   onClick={() => startEditCompany(company)}
+                                  aria-label={`Editar empresa ${company}`}
                                   className="text-secondary hover:text-secondary/80"
                                 >
                                   <Edit size={12} />
                                 </button>
                                 <button
                                   onClick={() => removeCompanyOption(company)}
+                                  aria-label={`Remover empresa ${company}`}
                                   className="text-tertiary hover:text-tertiary/80"
                                 >
                                   <X size={12} />
@@ -2151,7 +2172,7 @@ export default function App() {
                               showNotification('Erro ao cadastrar conta.', 'error');
                             }
                           }}
-                          className="bg-secondary/10 text-secondary px-4 py-2 rounded-lg text-xs font-bold border border-secondary/20 hover:bg-secondary/20 transition-all"
+                          className="bg-secondary/10 text-secondary px-4 py-2 rounded-lg text-xs font-bold border border-secondary/20 hover:bg-secondary/20 transition"
                         >
                           Cadastrar Conta
                         </button>
@@ -2165,7 +2186,7 @@ export default function App() {
                               showNotification('Erro ao carregar plano padrão.', 'error');
                             }
                           }}
-                          className="ml-3 bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition-all"
+                          className="ml-3 bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition"
                         >
                           Carregar Padrão
                         </button>
@@ -2244,7 +2265,7 @@ export default function App() {
                             showNotification('Erro ao carregar contas padrão.', 'error');
                           }
                         }}
-                        className="w-full mb-4 bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition-all"
+                        className="w-full mb-4 bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition"
                       >
                         Carregar Padrão (atualiza contas antigas)
                       </button>
@@ -2274,7 +2295,7 @@ export default function App() {
                         </select>
                         <button
                           onClick={addContaContabil}
-                          className="bg-primary/20 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/30 hover:bg-primary/30 transition-all"
+                          className="bg-primary/20 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/30 hover:bg-primary/30 transition"
                         >
                           Adicionar
                         </button>
@@ -2309,6 +2330,7 @@ export default function App() {
                               </div>
                               <button
                                 onClick={() => deleteContaContabil(conta.id)}
+                                aria-label={`Excluir conta ${conta.codigo}`}
                                 className="text-tertiary hover:text-tertiary/80"
                               >
                                 <X size={14} />
@@ -2334,7 +2356,7 @@ export default function App() {
                       </p>
                       <button
                         onClick={() => fetchBoletoPatterns()}
-                        className="bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition-all mb-3"
+                        className="bg-primary/10 text-primary px-4 py-2 rounded-lg text-xs font-bold border border-primary/20 hover:bg-primary/20 transition mb-3"
                       >
                         Atualizar Lista
                       </button>
@@ -2357,6 +2379,7 @@ export default function App() {
                                     deleteBoletoPattern(pattern.id);
                                   }
                                 }}
+                                aria-label={`Excluir padrão de ${pattern.fornecedor}`}
                                 className="text-tertiary hover:text-tertiary/80"
                               >
                                 <X size={14} />
@@ -2574,15 +2597,10 @@ export default function App() {
 
       {/* Footer */}
       <footer className="bg-surface border-t border-surface-variant hidden lg:flex flex-col md:flex-row justify-between items-center px-8 w-full py-6 mt-auto">
-        <div className="mb-4 md:mb-0">
+        <div>
           <p className="text-[11px] font-medium uppercase tracking-wider text-on-surface-variant">
-            Dashboard Fluxo de Caixa - Grupo CN | Dados atualizados em tempo real | © 2025
+            Dashboard Fluxo de Caixa - Grupo CN | © {new Date().getFullYear()}
           </p>
-        </div>
-        <div className="flex gap-6">
-          <a href="#" className="text-[11px] font-medium uppercase tracking-wider text-on-surface-variant hover:text-primary transition-all">Privacy Policy</a>
-          <a href="#" className="text-[11px] font-medium uppercase tracking-wider text-on-surface-variant hover:text-primary transition-all">Terms of Service</a>
-          <a href="#" className="text-[11px] font-medium uppercase tracking-wider text-on-surface-variant hover:text-primary transition-all">System Status</a>
         </div>
       </footer>
 

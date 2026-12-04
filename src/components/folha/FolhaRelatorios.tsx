@@ -15,7 +15,7 @@ import { api } from '../../api';
 import { gerarLancamento, isMonitora } from '../../lib/folhaTypes';
 import { formatCurrency, formatCompetencia, gerarMesesDisponiveis, competenciaAtual, formatDateBR } from '../../lib/folhaUtils';
 
-const MESES = gerarMesesDisponiveis(12);
+const MESES = gerarMesesDisponiveis();
 const TODOS_PROFESSORES = '__all__';
 
 export default function FolhaRelatorios() {
@@ -132,7 +132,7 @@ export default function FolhaRelatorios() {
   };
 
   const exportPDF = () => {
-    const title = `Relatório — ${formatCompetencia(comp)}${professorSelecionado ? ` — ${professorSelecionado.nome}` : ''}`;
+    const title = `Relatório · ${formatCompetencia(comp)}${professorSelecionado ? ` · ${professorSelecionado.nome}` : ''}`;
     const sanitize = (name: string) => {
       return name
         .normalize('NFD')

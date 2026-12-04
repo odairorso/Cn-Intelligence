@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Supplier } from '../types';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { formatCnpjCpf } from '../lib/utils';
 
 interface EditSupplierModalProps {
@@ -30,7 +31,8 @@ const EditSupplierModal = ({ supplier, onClose, onSave }: EditSupplierModalProps
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" aria-label="Editar fornecedor" className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -44,7 +46,7 @@ const EditSupplierModal = ({ supplier, onClose, onSave }: EditSupplierModalProps
               <input
                 type="text"
                 required
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition"
                 value={formData.nome}
                 onChange={e => setFormData({ ...formData, nome: e.target.value })}
               />
@@ -83,13 +85,13 @@ const EditSupplierModal = ({ supplier, onClose, onSave }: EditSupplierModalProps
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition-all"
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:opacity-90 shadow-lg shadow-primary/10 transition"
             >
               Salvar Fornecedor
             </button>

@@ -70,13 +70,56 @@ export const extractLocalBoletoNumber = (text: string) => {
   return '';
 };
 
+/**
+ * DV mod10 FEBRABAN: dígitos da direita para a esquerda com pesos 2,1
+ * alternados; produto > 9 vira a soma dos algarismos; DV = (10 - soma%10)%10.
+ */
+const dvMod10 = (digits: string): number => {
+  let sum = 0;
+  let weight = 2;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let prod = Number(digits[i]) * weight;
+    if (prod > 9) prod -= 9;
+    sum += prod;
+    weight = weight === 2 ? 1 : 2;
+  }
+  return (10 - (sum % 10)) % 10;
+};
+
+/** Valida os DVs mod10 dos campos 1-3 da linha digitável. */
+const validarDvsCampos = (line: string): boolean => {
+  const campos: Array<[string, string]> = [
+    [line.slice(0, 9), line[9]],
+    [line.slice(10, 20), line[20]],
+    [line.slice(21, 31), line[31]],
+  ];
+  return campos.every(([data, dv]) => dvMod10(data) === Number(dv));
+};
+
+const montarVencimentoValor = (fator: number, valor: number) => {
+  if (!Number.isFinite(fator) || fator <= 0) return null;
+  if (!Number.isFinite(valor) || valor <= 0 || valor > 500000) return null;
+  let due = Date.UTC(1997, 9, 7) + fator * 24 * 60 * 60 * 1000;
+  // Item 11: em 22/02/2025 o fator de vencimento reiniciou em 1000 (FEBRABAN).
+  // No ciclo antigo todo fator válido termina antes dessa data (fator 9999 =
+  // 21/02/2025), então soma 9.000 dias para o ciclo novo: fator 1651 →
+  // 05/12/2026 e fator 1000 → 22/02/2025. Contrapartida aceita: boletos
+  // emitidos antes de 2025 sem data no texto do PDF são deslocados.
+  if (due < Date.UTC(2025, 1, 22)) due += 9000 * 24 * 60 * 60 * 1000;
+  const d = new Date(due);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = String(d.getUTCFullYear());
+  return { vencimento: `${dd}/${mm}/${yyyy}`, valor };
+};
+
 export const parseLinhaDigitavel = (text: string) => {
   const src = String(text || '');
 
   const candidates: string[] = src.match(/\b\d{47,48}\b/g) || [];
 
   if (!candidates.length) {
-    const fragmentPattern = /\d{5}\.\d{5}\s+\d{5}\.\d{6}\s+\d{5}\.\d{6}\s+\d\s+\d{14}/;
+    const fragmentPattern = /\d{5}\.\d{5}\s+\d{5}\.\d{6}\s+\d{5}\.\d{6}\s+\d\s+[\d.]{14,15}/;
     const fragMatch = src.match(fragmentPattern);
     if (fragMatch) {
       const assembled = fragMatch[0].replace(/[^0-9]/g, '');
@@ -84,19 +127,29 @@ export const parseLinhaDigitavel = (text: string) => {
     }
   }
 
+  // Item 4: aceita também o código de barras de 44 dígitos
+  // (fator nas posições 11-14 e valor nas 15-24).
+  if (!candidates.length) {
+    const barras = src.match(/\b\d{44}\b/g);
+    if (barras) candidates.push(...barras);
+  }
+
   if (!candidates.length) return null;
-  const raw = candidates[0];
-  const line = raw.length >= 47 ? raw.slice(0, 47) : raw;
-  const fator = Number(line.slice(5, 9));
-  const valor = Number(line.slice(9, 19)) / 100;
-  if (!Number.isFinite(fator) || fator <= 0) return null;
-  if (!Number.isFinite(valor) || valor <= 0 || valor > 500000) return null;
-  const base = new Date(Date.UTC(1997, 9, 7));
-  const dueDate = new Date(base.getTime() + fator * 24 * 60 * 60 * 1000);
-  const dd = String(dueDate.getUTCDate()).padStart(2, '0');
-  const mm = String(dueDate.getUTCMonth() + 1).padStart(2, '0');
-  const yyyy = String(dueDate.getUTCFullYear());
-  return { vencimento: `${dd}/${mm}/${yyyy}`, valor: Number.isFinite(valor) ? valor : 0 };
+
+  for (const raw of candidates) {
+    if (raw.length === 44) {
+      const r = montarVencimentoValor(Number(raw.slice(10, 14)), Number(raw.slice(14, 24)) / 100);
+      if (r) return r;
+      continue;
+    }
+    const line = raw.slice(0, 47);
+    if (!validarDvsCampos(line)) continue;
+    // Item 4: na linha de 47 dígitos o fator está nas posições 34-37 e o valor
+    // nas 38-47 (o código antigo lia 6-9/10-19, posições do código de barras).
+    const r = montarVencimentoValor(Number(line.slice(33, 37)), Number(line.slice(37, 47)) / 100);
+    if (r) return r;
+  }
+  return null;
 };
 
 export const shouldRejectSupplierName = (name: string) => {

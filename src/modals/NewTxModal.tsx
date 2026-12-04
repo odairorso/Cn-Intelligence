@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Search, ChevronDown } from 'lucide-react';
 import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
 import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, findContaByTypeAhead } from '../lib/utils';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { api, apiAuth } from '../api';
 
 interface NewTxModalProps {
@@ -188,7 +189,8 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
 
 
   return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+    <div role="dialog" aria-modal="true" aria-label="Novo lançamento" className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
+      <DialogA11y onClose={() => setShowNewTxModal(false)} />
       <motion.div
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -205,7 +207,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                   type="text" required
                   placeholder="Buscar fornecedor..."
                   autoComplete="new-transaction"
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.fornecedor}
                   onChange={e => {
@@ -262,7 +264,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Banco / Conta</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.banco}
                 onChange={e => setFormData({ ...formData, banco: e.target.value })}
@@ -317,7 +319,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Empresa</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.empresa}
                 onChange={e => setFormData({ ...formData, empresa: e.target.value })}
@@ -331,7 +333,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Tipo</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.tipo}
                 onChange={e => setFormData({ ...formData, tipo: e.target.value as 'RECEITA' | 'DESPESA' })}
@@ -475,7 +477,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Status</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.status}
                 onChange={e => {
@@ -581,7 +583,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
               <div>
                 <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Banco</label>
                 <select
-                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                  className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                   style={{ backgroundColor: '#161b2a' }}
                   value={formData.banco}
                   onChange={e => setFormData({ ...formData, banco: e.target.value })}
@@ -598,14 +600,14 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
             <button
               type="button"
               onClick={() => setShowNewTxModal(false)}
-              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? 'Salvando...' : 'Salvar Lançamento'}
             </button>

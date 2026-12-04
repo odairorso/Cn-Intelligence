@@ -84,7 +84,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
         </div>
         <button
           onClick={() => setShowNewBankModal(true)}
-          className="bg-primary text-background px-6 py-2.5 rounded-sm text-sm font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary-dark transition-all shadow-lg shadow-primary/10"
+          className="bg-primary text-background px-6 py-2.5 rounded-sm text-sm font-black uppercase tracking-widest flex items-center gap-2 hover:bg-primary-dark transition shadow-lg shadow-primary/10"
         >
           <Plus size={18} strokeWidth={3} /> Nova Conta
         </button>
@@ -130,7 +130,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
             <div
               key={bank.id}
               className={cn(
-                "glass-card p-6 relative group cursor-pointer transition-all hover:shadow-xl",
+                "glass-card p-6 relative group cursor-pointer transition hover:shadow-xl",
                 cardBorderClass,
                 cardBgClass
               )}
@@ -168,19 +168,19 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                     <span className="text-[10px] text-on-surface-variant/70">{bank.ativo ? 'Ativo' : 'Inativo'}</span>
                     
                     {estourouLimite ? (
-                      <span className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/40 px-2 py-0.5 rounded font-black uppercase tracking-wider flex items-center gap-1 animate-pulse">
+                      <span className="text-[11px] bg-red-500/20 text-red-400 border border-red-500/40 px-2 py-0.5 rounded font-black uppercase tracking-wider flex items-center gap-1 animate-pulse">
                         🚨 Limite Estourado
                       </span>
                     ) : dentroDoLimite ? (
-                      <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded font-black uppercase tracking-wider flex items-center gap-1">
+                      <span className="text-[11px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded font-black uppercase tracking-wider flex items-center gap-1">
                         ⚠️ Usando Limite ({((valorUsadoLimite / limiteVal) * 100).toFixed(0)}%)
                       </span>
                     ) : isUsandoLimite ? (
-                      <span className="text-[9px] bg-red-500/15 text-red-400 border border-red-500/30 px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
+                      <span className="text-[11px] bg-red-500/15 text-red-400 border border-red-500/30 px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
                         Saldo Negativo
                       </span>
                     ) : limiteVal > 0 ? (
-                      <span className="text-[9px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
+                      <span className="text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
                         Limite OK
                       </span>
                     ) : null}
@@ -222,7 +222,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                 {/* Bloco visual destacado para contas com Limite Contratado */}
                 {limiteVal > 0 && (
                   <div className={cn(
-                    "p-3 rounded-lg border mt-2 space-y-1.5 transition-all",
+                    "p-3 rounded-lg border mt-2 space-y-1.5 transition",
                     estourouLimite
                       ? "bg-red-500/10 border-red-500/40 text-red-200"
                       : dentroDoLimite
@@ -244,7 +244,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                         <div className="w-full bg-white/10 rounded-full h-1.5 overflow-hidden my-1">
                           <div
                             className={cn(
-                              "h-full rounded-full transition-all duration-500",
+                              "h-full rounded-full transition-[width,background-color] duration-500",
                               estourouLimite ? "bg-red-500" : "bg-amber-500"
                             )}
                             style={{ width: `${Math.min(100, (valorUsadoLimite / limiteVal) * 100)}%` }}
@@ -394,7 +394,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                     setExtractDay('TODOS');
                     setExtractTransactions([]);
                   }}
-                  className="p-1.5 hover:bg-white/10 rounded-full text-on-surface-variant transition-all"
+                  className="p-1.5 hover:bg-white/10 rounded-full text-on-surface-variant transition"
                 >
                   <X size={20} />
                 </button>
@@ -406,7 +406,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                   <button
                     disabled={loadingExtract}
                     onClick={() => setExtractFilter('PAGO')}
-                    className={`px-4 py-1.5 rounded text-xs font-bold transition-all ${
+                    className={`px-4 py-1.5 rounded text-xs font-bold transition ${
                       extractFilter === 'PAGO'
                         ? 'bg-primary text-background'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -417,7 +417,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                   <button
                     disabled={loadingExtract}
                     onClick={() => setExtractFilter('TODOS')}
-                    className={`px-4 py-1.5 rounded text-xs font-bold transition-all ${
+                    className={`px-4 py-1.5 rounded text-xs font-bold transition ${
                       extractFilter === 'TODOS'
                         ? 'bg-primary text-background'
                         : 'text-on-surface-variant hover:text-on-surface'
@@ -578,7 +578,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                               <td className="p-3 text-center">
                                 <button
                                   onClick={() => onEditTransaction(tx)}
-                                  className="p-1 text-primary hover:bg-primary/10 rounded transition-all inline-flex items-center justify-center"
+                                  className="p-1 text-primary hover:bg-primary/10 rounded transition inline-flex items-center justify-center"
                                   title="Editar Lançamento"
                                 >
                                   <Edit size={14} />

@@ -29,6 +29,14 @@ export function AnimatedNumber({ value, format = 'number', duration = 1200, clas
 
     if (from === to) return;
 
+    // prefers-reduced-motion: mostra o valor final direto, sem loop de rAF
+    // (a regra CSS não alcança animação escrita em JavaScript).
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setDisplay(to);
+      startRef.current = null;
+      return;
+    }
+
     const animate = (ts: number) => {
       if (!startRef.current) startRef.current = ts;
       const elapsed = ts - startRef.current;

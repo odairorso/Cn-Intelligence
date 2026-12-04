@@ -257,7 +257,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
               <h1 className="text-3xl font-black tracking-tighter text-white font-headline">Portal CN</h1>
               <div className="flex items-center justify-center gap-2">
                 <span className="h-px w-6 bg-white/10"></span>
-                <p className="text-[9px] text-primary font-black uppercase tracking-[0.3em]">
+                <p className="text-[11px] text-primary font-black uppercase tracking-[0.3em]">
                   {isRegistering ? 'Primeiro Acesso' : 'Acesso Restrito'}
                 </p>
                 <span className="h-px w-6 bg-white/10"></span>
@@ -315,7 +315,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full bg-primary text-background py-3.5 rounded-2xl text-xs font-black uppercase tracking-[0.2em] hover:bg-primary-dark transition-all shadow-xl shadow-primary/20 disabled:opacity-50 flex items-center justify-center gap-2"
+                  className="w-full bg-primary text-background py-3.5 rounded-2xl text-xs font-black uppercase tracking-[0.2em] hover:bg-primary-dark transition shadow-xl shadow-primary/20 disabled:opacity-50 flex items-center justify-center gap-2"
                 >
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                   Finalizar Cadastro
@@ -340,7 +340,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                     type="button"
                     onClick={handleGoogleButtonClick}
                     disabled={loading}
-                    className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 font-semibold py-3 rounded-2xl hover:bg-gray-100 transition-all shadow-md disabled:opacity-50 text-sm"
+                    className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 font-semibold py-3 rounded-2xl hover:bg-gray-100 transition shadow-md disabled:opacity-50 text-sm"
                   >
                     <svg width="20" height="20" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
                       <path fill="#4285F4" d="M47.532 24.552c0-1.636-.147-3.2-.422-4.701H24.48v8.89h12.984c-.56 3.018-2.26 5.578-4.817 7.29v6.055h7.796c4.56-4.202 7.09-10.396 7.09-17.534z"/>
@@ -358,7 +358,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                     setIsRegistering(false);
                     setError(false);
                   }}
-                  className="w-full text-center text-[10px] uppercase font-bold tracking-widest text-primary/60 hover:text-primary transition-all flex items-center justify-center gap-1.5 py-1"
+                  className="w-full text-center text-[10px] uppercase font-bold tracking-widest text-primary/60 hover:text-primary transition flex items-center justify-center gap-1.5 py-1"
                 >
                   <ChevronLeft size={14} /> Voltar para o Login
                 </button>
@@ -373,7 +373,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                     autoComplete="email"
                     name="email"
                     className={cn(
-                      "w-full bg-white/5 border rounded-2xl px-4 py-4 text-center text-lg text-white outline-none transition-all placeholder:text-white/20",
+                      "w-full bg-white/5 border rounded-2xl px-4 py-4 text-center text-lg text-white outline-none transition placeholder:text-white/20",
                       error 
                         ? "border-tertiary shadow-[0_0_25px_rgba(239,68,68,0.15)] ring-1 ring-tertiary/50" 
                         : "border-white/10 focus:border-primary/50 focus:bg-white/10"
@@ -396,7 +396,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                     autoComplete="current-password"
                     name="password"
                     className={cn(
-                      "w-full bg-white/5 border rounded-2xl px-4 py-4 text-center text-lg text-white outline-none transition-all placeholder:text-white/20",
+                      "w-full bg-white/5 border rounded-2xl px-4 py-4 text-center text-lg text-white outline-none transition placeholder:text-white/20",
                       error 
                         ? "border-tertiary shadow-[0_0_25px_rgba(239,68,68,0.15)] ring-1 ring-tertiary/50" 
                         : "border-white/10 focus:border-primary/50 focus:bg-white/10"
@@ -428,7 +428,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full bg-primary text-background py-4.5 rounded-2xl text-xs font-black uppercase tracking-[0.2em] hover:bg-primary-dark transition-all shadow-xl shadow-primary/20 active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-3"
+                  className="w-full bg-primary text-background py-4.5 rounded-2xl text-xs font-black uppercase tracking-[0.2em] hover:bg-primary-dark transition shadow-xl shadow-primary/20 active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-3"
                 >
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                   {loading ? 'Autenticando...' : 'Autenticar Sistema'}
@@ -449,7 +449,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                       type="button"
                       onClick={handleGoogleButtonClick}
                       disabled={loading}
-                      className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 font-semibold py-3 rounded-2xl hover:bg-gray-100 transition-all shadow-md disabled:opacity-50 text-sm"
+                      className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 font-semibold py-3 rounded-2xl hover:bg-gray-100 transition shadow-md disabled:opacity-50 text-sm"
                     >
                       <svg width="20" height="20" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
                         <path fill="#4285F4" d="M47.532 24.552c0-1.636-.147-3.2-.422-4.701H24.48v8.89h12.984c-.56 3.018-2.26 5.578-4.817 7.29v6.055h7.796c4.56-4.202 7.09-10.396 7.09-17.534z"/>
@@ -468,7 +468,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
                         setIsRegistering(true);
                         setError(false);
                       }}
-                      className="text-primary/60 hover:text-primary transition-all flex items-center gap-1.5"
+                      className="text-primary/60 hover:text-primary transition flex items-center gap-1.5"
                     >
                       <UserPlus size={14} /> Primeiro Acesso
                     </button>
@@ -481,12 +481,9 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children, isAuthorized, on
               </form>
             )}
 
-            <div className="pt-4 space-y-1">
-              <p className="text-[9px] text-white/20 font-medium uppercase tracking-widest">
-                CN Intelligence Security Protocol v2.7
-              </p>
-              <p className="text-[9px] text-white/10">
-                © 2025 Todos os direitos reservados.
+            <div className="pt-4">
+              <p className="text-[11px] text-white/10">
+                © {new Date().getFullYear()} Todos os direitos reservados.
               </p>
             </div>
           </div>

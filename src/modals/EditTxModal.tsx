@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Search, ChevronDown, Layers, RotateCcw } from 'lucide-react';
 import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
 import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, formatBRL, findContaByTypeAhead } from '../lib/utils';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { api } from '../api';
 
 const parseNumeroBoleto = (num?: string) => {
@@ -136,7 +137,10 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
       ocorrencia: numInfo.ocorrencia,
     });
     setSaldoVencimento(toInputDate(transaction.vencimento) || todayInputDate());
-    setTipoDiferenca('parcial');
+    // Título já quitado com desconto (juros < 0) reabre como desconto: com o
+    // default "parcial" o valor líquido era regravado e o desconto virava um
+    // novo lançamento PENDENTE (dívida fantasma).
+    setTipoDiferenca(transaction.juros < 0 ? 'desconto' : 'parcial');
   }, [transaction]);
 
   // Cálculos de valor original, valor pago e parcial
@@ -206,7 +210,8 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
   };
 
   return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto">
+    <div role="dialog" aria-modal="true" aria-label="Editar lançamento" className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm overflow-y-auto">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -218,7 +223,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Fornecedor</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.fornecedor}
                 onChange={e => setFormData({ ...formData, fornecedor: e.target.value })}
@@ -232,7 +237,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Banco / Conta</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.banco}
                 onChange={e => setFormData({ ...formData, banco: e.target.value })}
@@ -249,7 +254,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <input
               type="text" required
               autoComplete="new-transaction"
-              className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all"
+              className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition"
               value={formData.descricao}
               onChange={e => setFormData({ ...formData, descricao: e.target.value })}
             />
@@ -261,7 +266,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                 type="text"
                 placeholder="Ex: 123456"
                 autoComplete="new-transaction"
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.numero_boleto_base || ''}
                 onChange={e => setFormData({ ...formData, numero_boleto_base: e.target.value })}
@@ -273,7 +278,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                 type="text"
                 placeholder="Ex: 01"
                 autoComplete="new-transaction"
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.ocorrencia || ''}
                 onChange={e => setFormData({ ...formData, ocorrencia: e.target.value })}
@@ -284,7 +289,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Empresa</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.empresa}
                 onChange={e => setFormData({ ...formData, empresa: e.target.value })}
@@ -297,7 +302,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Tipo</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.tipo}
                 onChange={e => setFormData({ ...formData, tipo: e.target.value as any })}
@@ -437,7 +442,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
             <div>
               <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Status</label>
               <select
-                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition-all text-on-surface appearance-none"
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
                 style={{ backgroundColor: '#161b2a' }}
                 value={formData.status}
                 onChange={e => {
@@ -603,7 +608,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                     type="button"
                     disabled={isSaving || isUndoingUnify}
                     onClick={() => setConfirmingUndoUnify(true)}
-                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400/40 text-[11px] font-bold uppercase text-amber-300 hover:bg-amber-500/20 transition-all"
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400/40 text-[11px] font-bold uppercase text-amber-300 hover:bg-amber-500/20 transition"
                   >
                     <RotateCcw size={12} /> Desfazer Unificação
                   </button>
@@ -633,7 +638,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                           setIsUndoingUnify(false);
                         }
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-black uppercase hover:bg-amber-400 transition-all disabled:opacity-60"
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-black uppercase hover:bg-amber-400 transition disabled:opacity-60"
                     >
                       {isUndoingUnify ? 'Restaurando...' : 'Confirmar Estorno'}
                     </button>
@@ -653,14 +658,14 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
               type="button"
               onClick={onClose}
               disabled={isSaving}
-              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant disabled:opacity-50"
+              className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all shadow-lg shadow-primary/10 disabled:opacity-60 disabled:cursor-not-allowed"
+              className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition shadow-lg shadow-primary/10 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isSaving ? 'Salvando...' : 'Salvar Alterações'}
             </button>

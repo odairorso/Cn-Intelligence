@@ -5,6 +5,10 @@ import { handleError } from '../_utils.js';
 export async function handleSegmentos(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  // Item 7 da auditoria: mutações de folha exigem role admin (leitura livre).
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.authRole !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem alterar a folha.' });
+  }
 
   if (req.method === 'GET') {
     try {
@@ -54,6 +58,10 @@ export async function handleSegmentos(req, res) {
 export async function handleProfessores(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  // Item 7 da auditoria: mutações de folha exigem role admin (leitura livre).
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.authRole !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem alterar a folha.' });
+  }
 
   if (req.method === 'GET') {
     try {
@@ -252,6 +260,10 @@ export async function handleProfessores(req, res) {
 export async function handleLancamentos(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  // Item 7 da auditoria: mutações de folha exigem role admin (leitura livre).
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.authRole !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem alterar a folha.' });
+  }
 
   if (req.method === 'GET') {
     try {
@@ -275,6 +287,10 @@ export async function handleLancamentos(req, res) {
 export async function handleFechamentos(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  // Item 7 da auditoria: mutações de folha exigem role admin (leitura livre).
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.authRole !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem alterar a folha.' });
+  }
 
   if (req.method === 'GET') {
     try {
@@ -488,6 +504,10 @@ export async function handleFolhaPush(req, res) {
 export async function handleCargos(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  // Item 7 da auditoria: mutações de folha exigem role admin (leitura livre).
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.authRole !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem alterar a folha.' });
+  }
 
   if (req.method === 'GET') {
     try {

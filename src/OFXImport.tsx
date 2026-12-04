@@ -85,7 +85,7 @@ function getTagValue(content: string, tag: string): string {
   return content.slice(start, end).trim();
 }
 
-function parseOFX(raw: string): OFXTransaction[] {
+export function parseOFX(raw: string): OFXTransaction[] {
   // Normaliza quebras de linha e remove cabeçalho SGML (linhas antes do primeiro <)
   const content = raw
     .replace(/\r\n/g, '\n')
@@ -143,7 +143,9 @@ function parseOFX(raw: string): OFXTransaction[] {
       fornecedor: memo.slice(0, 60),
       descricao: memo,
       empresa: 'CN',
-      status: 'PENDENTE' as TransactionStatus,
+      // Item 6: movimento de extrato é dinheiro que JÁ saiu/entrou — nascer
+      // PENDENTE inflava "A Pagar"/Vencidos e ficava fora do Saldo Realizado.
+      status: 'PAGO' as TransactionStatus,
       banco: '',
       tipo: isCredit ? 'RECEITA' : 'DESPESA',
       vencimento: dtposted,
@@ -151,6 +153,90 @@ function parseOFX(raw: string): OFXTransaction[] {
       selected: true,
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Funções puras de importação/dedup — testadas em tests/ofx-fixes.test.js
+// ---------------------------------------------------------------------------
+
+function normalizeSupplierName(v: string): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Payload de um movimento do extrato (item 6): nasce PAGO com a data do
+ * extrato como pagamento — o dinheiro já movimentou. Se o usuário escolher
+ * PENDENTE/VENCIDO na revisão (o movimento corresponde a um título em
+ * aberto), não grava data de pagamento.
+ */
+export function buildOfxImportPayload(row: OFXTransaction, uid: string): Omit<Transaction, 'id'> {
+  const dataMovimento = row.dtposted || row.vencimento;
+  return {
+    uid,
+    fornecedor: row.fornecedor,
+    descricao: `${row.descricao} [OFX:${row.fitid}]`,
+    empresa: row.empresa,
+    vencimento: row.vencimento || row.dtposted,
+    pagamento: row.status === 'PAGO' ? dataMovimento : null,
+    valor: Math.abs(row.trnamt),
+    status: row.status,
+    banco: row.banco || null,
+    tipo: row.tipo,
+  };
+}
+
+export interface OfxDedupIndex {
+  fitidSet: Set<string>;
+  pagamentoMap: Map<string, Array<{ fornecedor: string }>>;
+}
+
+/**
+ * Índice de dedup a partir do histórico completo (itens 6b/27):
+ * - FITID extraído da descrição ([OFX:...]) é a prova identitária do movimento;
+ * - valor|pagamento|tipo só indexa TÍTULO JÁ BAIXADO (PAGO com data de
+ *   pagamento): PENDENTE/VENCIDO é dívida em aberto e não pode engolir o
+ *   débito do extrato; PAGO sem data de pagamento não é verificável.
+ */
+export function buildOfxDedupIndex(transactions: Transaction[]): OfxDedupIndex {
+  const fitidSet = new Set<string>();
+  const pagamentoMap = new Map<string, Array<{ fornecedor: string }>>();
+
+  for (const tx of transactions) {
+    const fitidMatch = tx.descricao?.match(/\[OFX:(.*?)\]/);
+    if (fitidMatch) fitidSet.add(fitidMatch[1]);
+
+    if (tx.status !== 'PAGO' || !tx.pagamento) continue;
+
+    const txValue = Number(tx.valor) + Number(tx.juros || 0);
+    // Chave inclui o tipo para não confundir RECEITA vs DESPESA de mesmo valor
+    const key = `${txValue.toFixed(2)}|${tx.pagamento}|${tx.tipo || 'DESPESA'}`;
+    if (!pagamentoMap.has(key)) pagamentoMap.set(key, []);
+    pagamentoMap.get(key)!.push({ fornecedor: tx.fornecedor });
+  }
+
+  return { fitidSet, pagamentoMap };
+}
+
+export function isOfxDuplicateRow(row: OFXTransaction, index: OfxDedupIndex): boolean {
+  if (index.fitidSet.has(row.fitid)) return true;
+
+  const rowKey = `${Math.abs(row.trnamt).toFixed(2)}|${row.dtposted}|${row.tipo || 'DESPESA'}`;
+  const candidates = index.pagamentoMap.get(rowKey);
+  if (!candidates) return false;
+
+  const rowNorm = normalizeSupplierName(row.fornecedor);
+  for (const tx of candidates) {
+    const txNorm = normalizeSupplierName(tx.fornecedor);
+    if (txNorm === rowNorm) return true;
+    // Nome parcial (contido, ≥5 caracteres) desambigua pagamento do extrato
+    if (txNorm.length >= 5 && rowNorm.includes(txNorm)) return true;
+    if (rowNorm.length >= 5 && txNorm.includes(rowNorm)) return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -199,66 +285,20 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
   const [activeSearchIdx, setActiveSearchIdx] = useState(-1);
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Fetch all transactions on mount to ensure duplicate detection works correctly
+  // Busca o histórico COMPLETO no mount (item 6b): com o limit padrão (100) o
+  // dedup via FITID só via os lançamentos mais recentes e reimportar um
+  // extrato antigo duplicava tudo.
   useEffect(() => {
-    fetchTransactions(false, 'TODOS');
+    fetchTransactions(false, 'TODOS', undefined, undefined, undefined, { limit: 5000 });
   }, [fetchTransactions]);
 
-  const normalizeSupplierName = (v: string) =>
-    String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-  // Pré-computar índices para busca rápida (executado apenas quando transactions muda)
-  const { fitidSet, valueDateMap } = useMemo(() => {
-    const fitids = new Set<string>();
-    const valueDateMap = new Map<string, Array<{ fornecedor: string }>>();
-
-    transactions.forEach((tx) => {
-      const fitidMatch = tx.descricao?.match(/\[OFX:(.*?)\]/);
-      if (fitidMatch) {
-        fitids.add(fitidMatch[1]);
-      }
-
-      const txValue = Number(tx.valor) + Number(tx.juros || 0);
-      // Inclui o tipo na chave para evitar falsos duplicados entre RECEITA e DESPESA
-      const valueDateKey = `${txValue.toFixed(2)}|${tx.vencimento}|${tx.tipo || 'DESPESA'}`;
-      if (!valueDateMap.has(valueDateKey)) {
-        valueDateMap.set(valueDateKey, []);
-      }
-      valueDateMap.get(valueDateKey)!.push({ fornecedor: tx.fornecedor });
-    });
-
-    return { fitidSet: fitids, valueDateMap };
-  }, [transactions]);
+  // Índice de dedup — funções puras testadas em tests/ofx-fixes.test.js
+  const dedupIndex = useMemo(() => buildOfxDedupIndex(transactions), [transactions]);
 
   // ── Detect duplicates ──────────────────────────────────────────────────
-  // Otimizado: pré-computa um Map de chaves para busca O(1) ao invés de O(n) por transação
   const isDuplicate = useCallback(
-    (row: OFXTransaction) => {
-      const rowValue = Math.abs(row.trnamt);
-      const rowNormName = normalizeSupplierName(row.fornecedor);
-      const rowDate = row.dtposted;
-
-      // Match by FITID - busca O(1) no Set
-      if (fitidSet.has(row.fitid)) return true;
-
-      // Match by value + date + tipo + supplier name - busca O(1) no Map
-      // Tipo incluído para não confundir RECEITA vs DESPESA de mesmo valor/data
-      const valueDateKey = `${rowValue.toFixed(2)}|${rowDate}|${row.tipo || 'DESPESA'}`;
-      const possibleMatches = valueDateMap.get(valueDateKey);
-      if (!possibleMatches) return false;
-
-      // Verificar apenas os que compartilham mesma valor+data
-      for (const tx of possibleMatches) {
-        const txNormName = normalizeSupplierName(tx.fornecedor);
-        // Exact normalized match
-        if (txNormName === rowNormName) return true;
-        // One contains the other
-        if (txNormName.length >= 5 && rowNormName.includes(txNormName)) return true;
-        if (rowNormName.length >= 5 && txNormName.includes(rowNormName)) return true;
-      }
-      return false;
-    },
-    [fitidSet, valueDateMap]
+    (row: OFXTransaction) => isOfxDuplicateRow(row, dedupIndex),
+    [dedupIndex]
   );
 
   // Re-avaliar duplicatas dinamicamente caso a lista de transações atualize no fundo (resolve a race condition)
@@ -364,18 +404,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
 
     setLoading(true);
     try {
-      const txList = toImport.map((row) => ({
-        uid: apiAuth.getUid(),
-        fornecedor: row.fornecedor,
-        descricao: `${row.descricao} [OFX:${row.fitid}]`,
-        empresa: row.empresa,
-        vencimento: row.vencimento,
-        pagamento: row.status === 'PAGO' ? row.vencimento : (null as any),
-        valor: Math.abs(row.trnamt),
-        status: row.status,
-        banco: row.banco || (null as any),
-        tipo: row.tipo,
-      }));
+      const txList = toImport.map((row) => buildOfxImportPayload(row, apiAuth.getUid()));
 
       if (txList.length === 1) {
         await api.createTransaction(txList[0]);
@@ -447,7 +476,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
               onDrop={onDrop}
               onClick={() => fileRef.current?.click()}
               className={cn(
-                'glass-card border-2 border-dashed rounded-xl p-16 flex flex-col items-center justify-center gap-4 cursor-pointer transition-all duration-200',
+                'glass-card border-2 border-dashed rounded-xl p-16 flex flex-col items-center justify-center gap-4 cursor-pointer transition duration-200',
                 dragging
                   ? 'border-primary bg-primary/5 scale-[1.01]'
                   : 'border-white/10 hover:border-primary/50 hover:bg-primary/5'
@@ -465,7 +494,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                   {loading ? 'Processando extrato...' : 'Arraste o arquivo OFX aqui'}
                 </p>
                 <p className="text-sm text-on-surface-variant/60 mt-1">
-                  ou clique para selecionar — Aceita .ofx, .qfx, .ofc
+                  ou clique para selecionar. Aceita .ofx, .qfx, .ofc
                 </p>
               </div>
               <input
@@ -546,7 +575,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
               <div className="flex gap-3">
                 <button
                   onClick={reset}
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:bg-white/5 border border-white/10 transition-all"
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:bg-white/5 border border-white/10 transition"
                 >
                   <RefreshCw size={14} /> Trocar arquivo
                 </button>
@@ -554,7 +583,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                   onClick={handleConfirm}
                   disabled={loading || selectedRows === 0}
                   className={cn(
-                    'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest transition-all',
+                    'flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest transition',
                     selectedRows > 0 && !loading
                       ? 'bg-primary text-background hover:bg-primary/80'
                       : 'bg-white/10 text-on-surface-variant cursor-not-allowed'
@@ -575,7 +604,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
               <div className="px-4 py-3 border-b border-white/5 flex items-center gap-3">
                 <button
                   onClick={toggleAll}
-                  className="w-5 h-5 rounded border border-white/20 flex items-center justify-center hover:border-primary transition-all flex-shrink-0"
+                  className="w-5 h-5 rounded border border-white/20 flex items-center justify-center hover:border-primary transition flex-shrink-0"
                 >
                   {ofxRows.filter((r) => !r.duplicate).every((r) => r.selected) && (
                     <Check size={12} className="text-primary" />
@@ -591,7 +620,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                   <div
                     key={row.fitid}
                     className={cn(
-                      'p-4 transition-all',
+                      'p-4 transition',
                       row.duplicate
                         ? 'opacity-40'
                         : row.selected
@@ -606,7 +635,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                         disabled={row.duplicate}
                         onClick={() => toggleSelect(idx)}
                         className={cn(
-                          'mt-1 w-5 h-5 rounded border flex items-center justify-center flex-shrink-0 transition-all',
+                          'mt-1 w-5 h-5 rounded border flex items-center justify-center flex-shrink-0 transition',
                           row.duplicate
                             ? 'border-white/10 cursor-not-allowed'
                             : row.selected
@@ -635,13 +664,13 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                       <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-2 min-w-0">
                         {/* Date (read-only) */}
                         <div className="md:col-span-2">
-                          <p className="text-[9px] font-bold uppercase text-on-surface-variant/50 mb-1">Data</p>
+                          <p className="text-[11px] font-bold uppercase text-on-surface-variant/50 mb-1">Data</p>
                           <p className="text-xs font-bold text-on-surface">{row.dtposted}</p>
                         </div>
 
                         {/* Fornecedor */}
                         <div className="md:col-span-3">
-                          <p className="text-[9px] font-bold uppercase text-on-surface-variant/50 mb-1">Fornecedor / Sacado</p>
+                          <p className="text-[11px] font-bold uppercase text-on-surface-variant/50 mb-1">Fornecedor / Sacado</p>
                           <div className="relative">
                             <input
                               value={row.fornecedor}
@@ -683,7 +712,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
 
                         {/* Descrição */}
                         <div className="md:col-span-3">
-                          <p className="text-[9px] font-bold uppercase text-on-surface-variant/50 mb-1">Descrição</p>
+                          <p className="text-[11px] font-bold uppercase text-on-surface-variant/50 mb-1">Descrição</p>
                           <input
                             value={row.descricao}
                             onChange={(e) => updateRow(idx, { descricao: e.target.value })}
@@ -694,7 +723,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
 
                         {/* Empresa */}
                         <div className="md:col-span-2">
-                          <p className="text-[9px] font-bold uppercase text-on-surface-variant/50 mb-1">Empresa</p>
+                          <p className="text-[11px] font-bold uppercase text-on-surface-variant/50 mb-1">Empresa</p>
                           <select
                             value={row.empresa}
                             onChange={(e) => updateRow(idx, { empresa: e.target.value })}
@@ -712,7 +741,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
 
                         {/* Status */}
                         <div className="md:col-span-2">
-                          <p className="text-[9px] font-bold uppercase text-on-surface-variant/50 mb-1">Status</p>
+                          <p className="text-[11px] font-bold uppercase text-on-surface-variant/50 mb-1">Status</p>
                           <select
                             value={row.status}
                             onChange={(e) => updateRow(idx, { status: e.target.value as TransactionStatus })}
@@ -738,7 +767,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                           {row.trnamt > 0 ? '+' : '-'}{fmt(row.trnamt)}
                         </span>
                         {row.duplicate && (
-                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-secondary/10 text-secondary border border-secondary/30">
+                          <span className="text-[11px] font-black uppercase px-2 py-0.5 rounded bg-secondary/10 text-secondary border border-secondary/30">
                             Duplicado
                           </span>
                         )}
@@ -794,7 +823,7 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
             </div>
             <button
               onClick={reset}
-              className="flex items-center gap-2 px-6 py-3 rounded-xl bg-primary text-background font-black uppercase tracking-widest text-sm hover:bg-primary/80 transition-all"
+              className="flex items-center gap-2 px-6 py-3 rounded-xl bg-primary text-background font-black uppercase tracking-widest text-sm hover:bg-primary/80 transition"
             >
               <Upload size={16} /> Importar outro extrato
             </button>
@@ -828,7 +857,7 @@ export default OFXImportTab;
  *
  *    <button
  *      onClick={() => setActiveTab('extrato')}
- *      className={cn("transition-all duration-200 font-medium text-sm",
+ *      className={cn("transition duration-200 font-medium text-sm",
  *        activeTab === 'extrato' ? "text-primary border-b-2 border-primary pb-1"
  *                                : "text-on-surface-variant hover:text-white")}
  *    >
@@ -840,11 +869,11 @@ export default OFXImportTab;
  *
  *    <button
  *      onClick={() => setActiveTab('extrato')}
- *      className={cn("flex flex-col items-center gap-1 transition-all",
+ *      className={cn("flex flex-col items-center gap-1 transition",
  *        activeTab === 'extrato' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
  *    >
  *      <Download size={22} strokeWidth={activeTab === 'extrato' ? 3 : 2} />
- *      <span className="text-[9px] font-black uppercase tracking-tighter">OFX</span>
+ *      <span className="text-[11px] font-black uppercase tracking-tighter">OFX</span>
  *    </button>
  *
  *    (Adicione Download ao import do lucide-react se ainda não tiver)

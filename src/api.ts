@@ -312,7 +312,9 @@ export const api = {
     return res.json();
   },
 
-  async createTransactionsBatch(data: Omit<Transaction, 'id'>[]): Promise<void> {
+  async createTransactionsBatch(
+    data: Omit<Transaction, 'id'>[]
+  ): Promise<{ count?: number; blocked?: number; errors?: unknown[] }> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const res = await fetchWithSecurity(`${API_BASE}?route=transactions-batch`, {
       method: 'POST',
@@ -320,6 +322,9 @@ export const api = {
       body: JSON.stringify(data),
     });
     if (!res.ok) throw await buildHttpError(res, 'Failed to create transactions batch');
+    // Devolve as contagens reais do servidor (201/207) para a UI relatar
+    // count/blocked em vez de contar linhas apenas mapeadas.
+    return res.json().catch(() => ({}));
   },
 
   async updateTransactionsBatch(

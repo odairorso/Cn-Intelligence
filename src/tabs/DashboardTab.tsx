@@ -150,9 +150,9 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
   );
 
   const statusChartData = [
-    { name: 'Pagos', value: realKpis?.count_pagos || 0, color: '#10b981' },
-    { name: 'Pendentes', value: realKpis?.count_pendentes || 0, color: '#f59e0b' },
-    { name: 'Vencidos', value: realKpis?.count_vencidos || 0, color: '#ef4444' },
+    { name: 'Pagos', value: Number(realKpis?.count_pagos) || 0, color: '#10b981' },
+    { name: 'Pendentes', value: Number(realKpis?.count_pendentes) || 0, color: '#f59e0b' },
+    { name: 'Vencidos', value: Number(realKpis?.count_vencidos) || 0, color: '#ef4444' },
   ];
 
   const monthlyFlux = useMemo(() => {
@@ -478,7 +478,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 key={card.label}
                 type="button"
                 onClick={card.action}
-                className={cn('rounded-lg border p-3 text-left hover:border-primary/60 hover:bg-surface-variant/20 transition-all cursor-pointer', toneClasses[card.tone])}
+                className={cn('rounded-lg border p-3 text-left hover:border-primary/60 hover:bg-surface-variant/20 transition cursor-pointer', toneClasses[card.tone])}
                 title="Abrir lançamentos filtrados"
               >
                 <div className="flex items-center justify-between gap-3">
@@ -502,7 +502,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                   <div
                     key={tx.id}
                     onClick={() => onOpenLancamentos?.({ status: 'VENCIDO', search: tx.fornecedor })}
-                    className="w-full flex items-center justify-between gap-3 rounded-lg bg-surface-variant/20 border border-surface-variant/70 px-3 py-2 text-left hover:border-tertiary/50 hover:bg-tertiary/5 transition-all cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 rounded-lg bg-surface-variant/20 border border-surface-variant/70 px-3 py-2 text-left hover:border-tertiary/50 hover:bg-tertiary/5 transition cursor-pointer"
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-bold truncate">{tx.fornecedor || 'Sem fornecedor'}</p>
@@ -516,7 +516,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                           event.stopPropagation();
                           onMarkAsPaid(tx);
                         }}
-                        className="w-8 h-8 rounded-lg bg-success/15 text-success border border-success/25 flex items-center justify-center hover:bg-success/25 transition-all"
+                        className="w-8 h-8 rounded-lg bg-success/15 text-success border border-success/25 flex items-center justify-center hover:bg-success/25 transition"
                         title="Marcar como pago"
                         aria-label="Marcar como pago"
                       >
@@ -571,7 +571,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 key={item.days}
                 type="button"
                 onClick={() => onOpenLancamentos?.({ status: 'PENDENTE', special: `due_${item.days}` })}
-                className="w-full text-left rounded-lg border border-surface-variant bg-background/30 p-3 hover:border-primary/60 hover:bg-surface-variant/10 transition-all cursor-pointer block"
+                className="w-full text-left rounded-lg border border-surface-variant bg-background/30 p-3 hover:border-primary/60 hover:bg-surface-variant/10 transition cursor-pointer block"
               >
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-xs font-black uppercase tracking-widest">Próximos {item.days} dias</span>
@@ -579,11 +579,11 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <p className="text-[9px] font-bold uppercase text-on-surface-variant">Entradas</p>
+                    <p className="text-[11px] font-bold uppercase text-on-surface-variant">Entradas</p>
                     <p className="text-sm font-black text-success">{formatBRL(item.receitas)}</p>
                   </div>
                   <div>
-                    <p className="text-[9px] font-bold uppercase text-on-surface-variant">Saídas</p>
+                    <p className="text-[11px] font-bold uppercase text-on-surface-variant">Saídas</p>
                     <p className="text-sm font-black text-tertiary">{formatBRL(item.despesas)}</p>
                   </div>
                 </div>
@@ -657,7 +657,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
             {statusChartData.map((item) => (
               <div key={item.name} className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: item.color }} />
-                <span className="text-xs font-medium text-on-surface-variant">{item.name}: {item.value}</span>
+                <span className="text-xs font-medium text-on-surface-variant">{item.name}: {item.value.toLocaleString('pt-BR')}</span>
               </div>
             ))}
           </div>
@@ -721,7 +721,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 initial={{ opacity: 0, x: -10 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ delay: 0.9 + idx * 0.05 }}
-                className="flex flex-col p-3 bg-success/5 rounded-lg border border-success/10 hover:bg-success/10 transition-all group"
+                className="flex flex-col p-3 bg-success/5 rounded-lg border border-success/10 hover:bg-success/10 transition group"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-on-surface truncate pr-2">{tx.fornecedor}</span>
@@ -729,9 +729,9 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 </div>
                 <div className="flex items-center justify-between mt-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-on-surface-variant/50">{tx.vencimento}</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant/50">{tx.vencimento}</span>
                     <span className="w-1 h-1 rounded-full bg-white/10" />
-                    <span className="text-[9px] font-bold text-success/60 uppercase">{tx.empresa}</span>
+                    <span className="text-[11px] font-bold text-success/60 uppercase">{tx.empresa}</span>
                   </div>
                   <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-success/20 text-success uppercase tracking-tighter">{tx.status}</span>
                 </div>
@@ -760,7 +760,7 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 initial={{ opacity: 0, x: -10 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ delay: 1.0 + idx * 0.05 }}
-                className="flex flex-col p-3 bg-primary/5 rounded-lg border border-primary/10 hover:bg-primary/10 transition-all group"
+                className="flex flex-col p-3 bg-primary/5 rounded-lg border border-primary/10 hover:bg-primary/10 transition group"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-on-surface truncate pr-2">{tx.fornecedor}</span>
@@ -768,9 +768,9 @@ const DashboardTab = React.memo(({ transactions, onMarkAsPaid, onOpenLancamentos
                 </div>
                 <div className="flex items-center justify-between mt-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-[9px] font-bold uppercase tracking-wider text-on-surface-variant/50">{tx.vencimento}</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant/50">{tx.vencimento}</span>
                     <span className="w-1 h-1 rounded-full bg-white/10" />
-                    <span className="text-[9px] font-bold text-primary/60 uppercase">{tx.empresa}</span>
+                    <span className="text-[11px] font-bold text-primary/60 uppercase">{tx.empresa}</span>
                   </div>
                   <span className={cn("text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter",
                     tx.status === 'PAGO' && "bg-primary/20 text-primary",

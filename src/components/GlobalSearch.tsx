@@ -61,7 +61,7 @@ export function GlobalSearch({ transactions, suppliers, banks, onNavigate }: Glo
     return (
       <button
         onClick={() => setOpen(true)}
-        className="hidden md:flex items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-on-surface-variant hover:bg-white/10 hover:border-primary/30 transition-all"
+        className="hidden md:flex items-center gap-2 bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-on-surface-variant hover:bg-white/10 hover:border-primary/30 transition"
         title="Busca global (Ctrl+K)"
       >
         <Search size={13} />

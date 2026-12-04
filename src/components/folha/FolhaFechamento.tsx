@@ -15,7 +15,7 @@ import { gerarLancamento, isMonitora } from '../../lib/folhaTypes';
 import { formatCurrency, formatCompetencia, gerarMesesDisponiveis, competenciaAtual } from '../../lib/folhaUtils';
 import { todayInputDate } from '../../lib/utils';
 
-const MESES = gerarMesesDisponiveis(12);
+const MESES = gerarMesesDisponiveis();
 
 export default function FolhaFechamento() {
   const { professores, segmentos, fechamentos, addFechamento } = useFolha();
@@ -126,7 +126,7 @@ export default function FolhaFechamento() {
           ) : (
             <>
               <AlertTriangle className="w-5 h-5 text-amber-500 animate-pulse" />
-              <span className="font-semibold text-amber-400">Competência aberta — aguardando fechamento</span>
+              <span className="font-semibold text-amber-400">Competência aberta · aguardando fechamento</span>
             </>
           )}
         </CardContent>
@@ -135,7 +135,7 @@ export default function FolhaFechamento() {
       {/* Tabela de Previa de Fechamento */}
       <Card className="bg-surface border-surface-variant">
         <CardHeader className="border-b border-surface-variant">
-          <CardTitle className="text-sm font-semibold text-on-surface">Detalhamento Salarial — {formatCompetencia(comp)}</CardTitle>
+          <CardTitle className="text-sm font-semibold text-on-surface">Detalhamento Salarial · {formatCompetencia(comp)}</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           <Table>

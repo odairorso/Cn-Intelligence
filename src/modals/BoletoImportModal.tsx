@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { FileUp } from 'lucide-react';
 import type { ContaContabil, Supplier, Transaction } from '../types';
 import type { PdfImportDraft } from '../lib/boletoParser';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { cn, matchesAccountType } from '../lib/utils';
 
 interface BoletoImportModalProps {
@@ -34,7 +35,8 @@ const BoletoImportModal = ({
   );
 
   return (
-    <div className="fixed inset-0 bg-background/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+    <div role="dialog" aria-modal="true" aria-label="Importar boletos" className="fixed inset-0 bg-background/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <DialogA11y onClose={onCancel} />
       <div className="bg-surface border border-surface-variant rounded-2xl w-full max-w-5xl shadow-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-surface-variant flex items-center justify-between">
           <h3 className="text-lg md:text-xl font-bold font-headline flex items-center gap-2">
@@ -206,14 +208,14 @@ const BoletoImportModal = ({
         <div className="px-6 py-4 border-t border-surface-variant flex justify-end gap-3">
           <button
             onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/40 transition-all"
+            className="px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/40 transition"
           >
             Cancelar
           </button>
           <button
             onClick={onConfirm}
             disabled={isSaving}
-            className="bg-primary text-background px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest hover:bg-primary-dark transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+            className="bg-primary text-background px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest hover:bg-primary-dark transition disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {isSaving ? 'Salvando...' : 'Confirmar Importação'}
           </button>

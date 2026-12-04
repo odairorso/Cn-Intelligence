@@ -467,10 +467,10 @@ const LancamentosTab = React.memo(({
                     {(Number(tx.valor || 0) + Number(tx.juros || 0)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   {Number(tx.juros) > 0 && (
-                    <span className="text-[9px] text-tertiary font-normal">(inclui {Number(tx.juros).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })} juros)</span>
+                    <span className="text-[11px] text-tertiary font-normal">(inclui {Number(tx.juros).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })} juros)</span>
                   )}
                   {Number(tx.juros) < 0 && (
-                    <span className="text-[9px] text-success font-normal">(desconto de {Number(Math.abs(tx.juros)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
+                    <span className="text-[11px] text-success font-normal">(desconto de {Number(Math.abs(tx.juros)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
                   )}
                 </div>
               </div>
@@ -563,10 +563,10 @@ const LancamentosTab = React.memo(({
                   )}>
                     {(Number(tx.valor) + Number(tx.juros || 0)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     {Number(tx.juros) > 0 && (
-                      <p className="text-[9px] text-tertiary font-normal">(inclui {Number(tx.juros).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })} juros)</p>
+                      <p className="text-[11px] text-tertiary font-normal">(inclui {Number(tx.juros).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })} juros)</p>
                     )}
                     {Number(tx.juros) < 0 && (
-                      <p className="text-[9px] text-success font-normal">(desconto de {Number(Math.abs(tx.juros)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })})</p>
+                      <p className="text-[11px] text-success font-normal">(desconto de {Number(Math.abs(tx.juros)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 })})</p>
                     )}
                   </td>
                   <td className="px-3 py-3 text-center">
@@ -637,6 +637,7 @@ const LancamentosTab = React.memo(({
             <button
               onClick={() => setPage(p => Math.max(0, p - 1))}
               disabled={page === 0}
+              aria-label="Página anterior"
               className="p-2 rounded-lg bg-surface-variant/40 text-on-surface-variant disabled:opacity-30 hover:bg-surface-variant/60 transition-colors"
             >
               <ChevronLeft size={16} />
@@ -645,6 +646,7 @@ const LancamentosTab = React.memo(({
             <button
               onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
               disabled={page === totalPages - 1}
+              aria-label="Próxima página"
               className="p-2 rounded-lg bg-surface-variant/40 text-on-surface-variant disabled:opacity-30 hover:bg-surface-variant/60 transition-colors"
             >
               <ChevronRight size={16} />
@@ -659,7 +661,7 @@ const LancamentosTab = React.memo(({
           <button
             onClick={() => onLoadMore?.(true, yearFilter, monthFilter, filter, statusFilter)}
             disabled={isLoadingMore}
-            className="flex items-center gap-2 px-6 py-3 bg-primary/10 text-primary rounded-xl text-sm font-bold hover:bg-primary/20 transition-all disabled:opacity-50"
+            className="flex items-center gap-2 px-6 py-3 bg-primary/10 text-primary rounded-xl text-sm font-bold hover:bg-primary/20 transition disabled:opacity-50"
           >
             {isLoadingMore ? (
               <>

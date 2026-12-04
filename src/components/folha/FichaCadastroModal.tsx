@@ -1070,17 +1070,22 @@ export default function FichaCadastroModal({ professor, open, onOpenChange }: Fi
           </table>
 
       </body>
-      <script>
-        window.onload = function() {
-          window.print();
-        }
-      </script>
       </html>
     `;
 
     win.document.open();
     win.document.write(docHTML);
     win.document.close();
+    // Print disparado pelo contexto pai: o script inline ia para o documento
+    // filho e seria bloqueado pelo CSP (script-src sem unsafe-inline).
+    setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } catch (err) {
+        console.error('Erro ao disparar impressão:', err);
+      }
+    }, 250);
   };
 
   return (

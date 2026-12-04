@@ -35,12 +35,17 @@ export function formatCompetenciaShort(comp: string): string {
   return `${months[idx] || month}/${year}`;
 }
 
-export function gerarMesesDisponiveis(count: number = 12): { value: string; label: string }[] {
+/**
+ * Gera a lista de competências do seletor: `atras` meses para trás e `frente`
+ * para frente (padrão 36/6). O cálculo antigo (janela de 12 meses centrada no
+ * atual) impedia fechar competências atrasadas — em dezembro, janeiro a maio
+ * do mesmo ano ficavam fora da lista.
+ */
+export function gerarMesesDisponiveis(atras: number = 36, frente: number = 6): { value: string; label: string }[] {
   const list: { value: string; label: string }[] = [];
   const now = new Date();
-  
-  // Inclui mês atual, meses passados e futuros
-  for (let i = -6; i < count - 6; i++) {
+
+  for (let i = -atras; i <= frente; i++) {
     const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');

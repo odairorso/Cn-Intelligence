@@ -146,7 +146,7 @@ export default function FolhaSicredi() {
             <p className="font-semibold text-on-surface">Dados Inteligentes e Edição Inline ⚡</p>
             <p>
               Todos os dados abaixo são extraídos do cadastro oficial. 
-              <strong> Você pode clicar e alterar qualquer valor direto na tabela</strong> — as alterações são salvas automaticamente assim que você clica fora da caixa de entrada!
+              <strong> Você pode clicar e alterar qualquer valor direto na tabela</strong>: as alterações são salvas automaticamente assim que você clica fora da caixa de entrada!
             </p>
           </div>
         </CardContent>

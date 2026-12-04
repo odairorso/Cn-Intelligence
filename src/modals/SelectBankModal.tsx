@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { CreditCard, Calendar, Layers, Check, DollarSign } from 'lucide-react';
 import { Bank, Transaction } from '../types';
+import { DialogA11y } from '../components/ui/DialogA11y';
 import { cn, todayInputDate, formatBRL, toInputDate } from '../lib/utils';
 
 export interface PartialPaymentData {
@@ -107,7 +108,8 @@ const SelectBankModal: React.FC<SelectBankModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md overflow-y-auto">
+    <div role="dialog" aria-modal="true" aria-label="Selecionar banco" className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-background/80 backdrop-blur-md overflow-y-auto">
+      <DialogA11y onClose={onClose} />
       <motion.div
         initial={{ scale: 0.92, opacity: 0, y: 15 }}
         animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -240,7 +242,7 @@ const SelectBankModal: React.FC<SelectBankModalProps> = ({
               type="button"
               onClick={() => setSelectedBank('')}
               className={cn(
-                "w-full p-3 rounded-lg border text-left transition-all",
+                "w-full p-3 rounded-lg border text-left transition",
                 selectedBank === ''
                   ? "border-primary bg-primary/10"
                   : "border-white/10 hover:border-primary/40"
@@ -259,7 +261,7 @@ const SelectBankModal: React.FC<SelectBankModalProps> = ({
                 key={bank.id}
                 onClick={() => setSelectedBank(bank.nome)}
                 className={cn(
-                  "w-full p-3 rounded-lg border text-left transition-all",
+                  "w-full p-3 rounded-lg border text-left transition",
                   selectedBank === bank.nome
                     ? "border-primary bg-primary/10"
                     : "border-white/10 hover:border-primary/40"
@@ -281,7 +283,7 @@ const SelectBankModal: React.FC<SelectBankModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition-all text-on-surface-variant"
+            className="flex-1 px-4 py-3 rounded-sm border border-white/10 text-xs font-black uppercase tracking-widest hover:bg-white/5 transition text-on-surface-variant"
           >
             Cancelar
           </button>
@@ -289,7 +291,7 @@ const SelectBankModal: React.FC<SelectBankModalProps> = ({
             type="button"
             onClick={handleConfirm}
             disabled={selectedBank === null || numValorPago <= 0 || isSubmitting}
-            className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition-all shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="flex-1 px-4 py-3 rounded-sm bg-primary text-background text-xs font-black uppercase tracking-widest hover:bg-primary-dark transition shadow-lg shadow-primary/10 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             <Check size={16} strokeWidth={3} />
             {isSubmitting 
