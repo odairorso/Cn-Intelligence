@@ -177,22 +177,20 @@ async function queryTransactionsFiltered(args, uid, isAdmin, maxLimit = 50) {
 
   if (termo) {
     const s = `%${termo}%`;
-    // Busca unificada inteligente: varre Fornecedor (exato + fuzzy), Descrição, Conta Contábil, Centro de Custo e Banco
+    // Busca unificada inteligente: varre Fornecedor (exato + fuzzy), Descrição, Conta Contábil (exato), Centro de Custo e Banco
     whereSql = sql`${whereSql} AND (
       immutable_unaccent(t.fornecedor) ILIKE immutable_unaccent(${s})
       OR immutable_unaccent(coalesce(t.descricao, '')) ILIKE immutable_unaccent(${s})
       OR immutable_unaccent(coalesce(c.nome, '')) ILIKE immutable_unaccent(${s})
-      OR coalesce(c.codigo, '') ILIKE ${s}
+      OR UPPER(TRIM(coalesce(c.codigo, ''))) = UPPER(TRIM(${termo}))
       OR immutable_unaccent(coalesce(cc.nome, '')) ILIKE immutable_unaccent(${s})
       OR immutable_unaccent(coalesce(t.banco, '')) ILIKE immutable_unaccent(${s})
       OR (length(${termo}) >= 4 AND word_similarity(immutable_unaccent(${termo}), immutable_unaccent(t.fornecedor)) >= 0.55)
-      OR (length(${termo}) >= 4 AND word_similarity(immutable_unaccent(${termo}), immutable_unaccent(coalesce(c.nome, ''))) >= 0.55)
     )`;
   }
 
   if (empresa && empresa.toUpperCase() !== 'TODOS' && empresa.toUpperCase() !== 'TODAS') {
     const empLike = `%${empresa}%`;
-    // Para siglas curtas (ex: CN, CEI, LAB), exige igualdade exata (case-insensitive) para não confundir CN com outras strings
     if (empresa.length <= 4) {
       whereSql = sql`${whereSql} AND UPPER(TRIM(COALESCE(t.empresa, ''))) = UPPER(${empresa})`;
     } else {
@@ -207,16 +205,12 @@ async function queryTransactionsFiltered(args, uid, isAdmin, maxLimit = 50) {
     const ccIdNum = Number(contaContabil);
     if (Number.isInteger(ccIdNum) && ccIdNum > 0) {
       whereSql = sql`${whereSql} AND t.conta_contabil_id = ${ccIdNum}`;
+    } else if (/^\d+(\.\d+)+$/.test(contaContabil)) {
+      // Código exato (ex: 3.1 não pode casar 3.12!)
+      whereSql = sql`${whereSql} AND UPPER(TRIM(COALESCE(c.codigo, ''))) = UPPER(TRIM(${contaContabil}))`;
     } else {
       const ccLike = `%${contaContabil}%`;
-      // Também inclui lançamentos cuja descrição/fornecedor citam o termo caso a conta contábil não tenha sido preenchida
-      whereSql = sql`${whereSql} AND (
-        immutable_unaccent(COALESCE(c.nome, '')) ILIKE immutable_unaccent(${ccLike})
-        OR COALESCE(c.codigo, '') ILIKE ${ccLike}
-        OR immutable_unaccent(COALESCE(t.descricao, '')) ILIKE immutable_unaccent(${ccLike})
-        OR immutable_unaccent(COALESCE(t.fornecedor, '')) ILIKE immutable_unaccent(${ccLike})
-        OR (length(${contaContabil}) >= 4 AND word_similarity(immutable_unaccent(${contaContabil}), immutable_unaccent(COALESCE(c.nome, ''))) >= 0.50)
-      )`;
+      whereSql = sql`${whereSql} AND immutable_unaccent(COALESCE(c.nome, '')) ILIKE immutable_unaccent(${ccLike})`;
     }
   }
 
@@ -403,7 +397,7 @@ function generateReportPdfBuffer(title, data) {
 const FILTER_PARAMS = {
   termo: { type: Type.STRING, description: 'Nome do fornecedor ou palavra da descrição (ex: Vestibulare, Hapvida, Energisa). NÃO coloque o nome da conta contábil nem da empresa aqui — use os parâmetros conta_contabil e empresa!' },
   empresa: { type: Type.STRING, description: 'Nome da empresa/unidade (ex: CN, CEI, FACEMS, UNOPAR, LAB, Polo de Itaquiraí). Use empresasExistentes do snapshot. Omita se quiser todas as empresas.' },
-  conta_contabil: { type: Type.STRING, description: 'Nome, código ou ID da conta contábil (ex: "Folha", "Salários", "Energia", "3.01"). Use SEMPRE que o usuário perguntar sobre uma categoria/conta como Folha de Pagamento, Aluguel, Energia, Mensalidades, etc.' },
+  conta_contabil: { type: Type.STRING, description: 'ID numérico ou código exato da conta contábil (ex: "3.1" para Folha de Pagamento) consultando contasContabeisAtivas no snapshot, ou nome exato da conta.' },
   centro_custo: { type: Type.STRING, description: 'Código ou nome do Centro de Custo (ex: CC01, Administrativo). Opcional.' },
   data_inicio: { type: Type.STRING, description: 'Data inicial no formato YYYY-MM-DD (ex: 2026-12-01).' },
   data_fim: { type: Type.STRING, description: 'Data final no formato YYYY-MM-DD (ex: 2026-12-31).' },
@@ -621,7 +615,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question, histor
     : '';
 
   const formatRule = channel === 'telegram'
-    ? '3. Você está respondendo no TELEGRAM (celular): seja objetivo, use listas curtas com emojis discretos e valores em R$ (evite tabelas Markdown largas).'
+    ? '3. Você está respondendo no TELEGRAM (celular): seja objetivo, use listas curtas com emojis discretos, valores em R$ e escreva sempre "lançamentos" por extenso (NUNCA use a abreviação "reg."). Evite tabelas Markdown largas.'
     : '3. Sempre que o usuário pedir tabela, lista, comparativo ou ranking, responda com tabela Markdown (| Col1 | Col2 |) — a interface renderiza a tabela com botão de baixar Excel/CSV.';
 
   const systemInstruction = [
