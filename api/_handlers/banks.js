@@ -300,7 +300,8 @@ export async function handleCentrosCusto(req, res) {
         return res.status(403).json({ error: 'Acesso negado: apenas o administrador pode gerenciar centros de custo.' });
       }
       await ensureCentrosCustoTable();
-      const { id } = req.query;
+      const id = Number.parseInt(String(req.query.id || ''), 10);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID inválido' });
       const { codigo, nome, ativo } = req.body || {};
       const rows = await sql`
         UPDATE centros_custo SET
@@ -323,7 +324,8 @@ export async function handleCentrosCusto(req, res) {
         return res.status(403).json({ error: 'Acesso negado: apenas o administrador pode gerenciar centros de custo.' });
       }
       await ensureCentrosCustoTable();
-      const { id } = req.query;
+      const id = Number.parseInt(String(req.query.id || ''), 10);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID inválido' });
       await sql`UPDATE centros_custo SET ativo = false WHERE id = ${id}`;
       return res.status(204).end();
     } catch (e) {
