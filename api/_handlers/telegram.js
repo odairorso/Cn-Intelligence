@@ -1,21 +1,42 @@
 import { safeEqual, handleError } from '../_utils.js';
 import { askCnFinancialAgent } from './aiAssistant.js';
 
+function markdownToTelegramHtml(text) {
+  const escaped = String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|\s)\*([^*\n]+?)\*(?=\s|[.,!?:;]|$)/g, '$1<b>$2</b>')
+    .replace(/^[\t ]*\*\s+/gm, '• ');
+}
+
 async function sendTelegramMessage(botToken, chatId, text) {
-  const safeText = String(text || '').slice(0, 4000);
+  const safeHtml = markdownToTelegramHtml(text).slice(0, 4000);
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chat_id: chatId,
-      text: safeText,
+      text: safeHtml,
+      parse_mode: 'HTML',
       disable_web_page_preview: true,
     }),
   });
   if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    console.error('[telegram] Erro ao enviar mensagem:', resp.status, body.slice(0, 200));
+    // Fallback para texto puro caso alguma formatação não seja aceita pelo Telegram
+    const plain = String(text || '').replace(/\*\*/g, '').slice(0, 4000);
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: plain,
+        disable_web_page_preview: true,
+      }),
+    }).catch(() => {});
   }
 }
 
