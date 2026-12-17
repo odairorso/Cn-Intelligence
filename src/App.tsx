@@ -21,6 +21,8 @@ import { DEFAULT_COMPANIES } from './lib/constants';
 import { COLUNAS_OPERACAO, inferirTipoLinha, montarMensagemImportacao } from './lib/importTx';
 import { GlobalSearch } from './components/GlobalSearch';
 import { AuthGuard } from './components/AuthGuard';
+import { RecorrenciasPanel } from './components/RecorrenciasPanel';
+import { AuditLogsPanel } from './components/AuditLogsPanel';
 import {
   normalizeBoletoNumber,
   extractLocalBoletoNumber,
@@ -103,15 +105,15 @@ const ModalFallback = () => (
 const defaultBrandLogo = new URL('../Logo Cn/WhatsApp Image 2021-02-10 at 10.34.53.jpeg', import.meta.url).href;
 
 // --- Types ---
-type Tab = 'dashboard' | 'lancamentos' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha';
+type Tab = 'dashboard' | 'lancamentos' | 'recorrentes' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha';
 
 // --- All tab & modal components extracted to tabs/ and modals/ ---
 // --- Main App ---
 
 export default function App() {
   const {
-    transactions, globalStats, suppliers, banks, contasContabeis, companyOptions, notification, isLoading, isLoadingMore, hasMoreTransactions, boletoPatterns, isAuthorized,
-    fetchTransactions, fetchSuppliers, fetchBanks, fetchContasContabeis, fetchBoletoPatterns, fetchStats,
+    transactions, globalStats, suppliers, banks, contasContabeis, centrosCusto, companyOptions, notification, isLoading, isLoadingMore, hasMoreTransactions, boletoPatterns, isAuthorized,
+    fetchTransactions, fetchSuppliers, fetchBanks, fetchContasContabeis, fetchCentrosCusto, fetchBoletoPatterns, fetchStats,
     showNotification, login, logout, markAsPaid, markAsPaidBatch, undoUnifyBatch, updateTransaction, deleteTransaction, setTransactions,
     deleteSupplier, syncSuppliers, mergeSuppliers, mergeSuppliersAuto, updateSupplier,
     deleteBank,
@@ -120,6 +122,7 @@ export default function App() {
   } = useAppData();
   const safeCompanyOptions = Array.isArray(companyOptions) ? companyOptions : [];
   const safeContasContabeis = Array.isArray(contasContabeis) ? contasContabeis : [];
+  const safeCentrosCusto = Array.isArray(centrosCusto) ? centrosCusto : [];
   const safeBoletoPatterns = Array.isArray(boletoPatterns) ? boletoPatterns : [];
   const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
   const safeBanks = Array.isArray(banks) ? banks : [];
@@ -129,6 +132,7 @@ export default function App() {
   const [editingCompany, setEditingCompany] = useState<string | null>(null);
   const [editingCompanyName, setEditingCompanyName] = useState('');
   const [newContaContabil, setNewContaContabil] = useState({ codigo: '', nome: '', tipo: 'DESPESA' });
+  const [newCentroCusto, setNewCentroCusto] = useState({ codigo: '', nome: '' });
   const [searchContaContabil, setSearchContaContabil] = useState('');
   const [brandLogo, setBrandLogo] = useState<string>(() => {
     try { return localStorage.getItem('cn_brand_logo') || ''; } catch { return ''; }
@@ -149,7 +153,7 @@ export default function App() {
   const [newPortalUserName, setNewPortalUserName] = useState('');
   const [newPortalUserEmail, setNewPortalUserEmail] = useState('');
   const [newPortalUserPassword, setNewPortalUserPassword] = useState('');
-  const [newPortalUserRole, setNewPortalUserRole] = useState('user');
+  const [newPortalUserRole, setNewPortalUserRole] = useState('financeiro');
   const [creatingPortalUser, setCreatingPortalUser] = useState(false);
 
   const fetchPortalUsers = async () => {
@@ -183,7 +187,7 @@ export default function App() {
       setNewPortalUserName('');
       setNewPortalUserEmail('');
       setNewPortalUserPassword('');
-      setNewPortalUserRole('user');
+      setNewPortalUserRole('financeiro');
       fetchPortalUsers();
     } catch (err: any) {
       showNotification(err.message || 'Erro ao cadastrar gestor.', 'error');
@@ -1567,6 +1571,12 @@ export default function App() {
               Extrato OFX
             </button>
             <button
+              onClick={() => setActiveTab('recorrentes')}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'recorrentes' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+            >
+              Recorrentes
+            </button>
+            <button
               onClick={() => setActiveTab('configuracoes')}
               className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'configuracoes' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
             >
@@ -1723,6 +1733,7 @@ export default function App() {
             <h2 className="text-2xl md:text-3xl font-extrabold font-headline text-on-surface mb-2 tracking-tight">
               {activeTab === 'dashboard' && '💰 Dashboard Fluxo de Caixa'}
               {activeTab === 'lancamentos' && '📋 Gestão de Lançamentos'}
+              {activeTab === 'recorrentes' && '🔁 Lançamentos Recorrentes'}
               {activeTab === 'fornecedores' && '🏢 Fornecedores'}
               {activeTab === 'relatorios' && '📈 Relatórios Financeiros'}
               {activeTab === 'receitas' && '💸 Receitas'}
@@ -1837,6 +1848,7 @@ export default function App() {
                   globalStats={globalStats}
                   fetchStats={fetchStats}
                   contasContabeis={contasContabeis}
+                  centrosCusto={safeCentrosCusto}
                   companyOptions={safeCompanyOptions}
                 />
               )}
@@ -1859,6 +1871,16 @@ export default function App() {
                 onSuccess={() => { fetchTransactions(false, 'TODOS'); }}
                 showNotification={showNotification}
                 fetchTransactions={fetchTransactions}
+              />
+            )}
+            {activeTab === 'recorrentes' && (
+              <RecorrenciasPanel
+                contasContabeis={safeContasContabeis}
+                centrosCusto={safeCentrosCusto}
+                companyOptions={safeCompanyOptions}
+                banks={safeBanks}
+                showNotification={showNotification}
+                onGenerated={() => { fetchTransactions(); }}
               />
             )}
             {activeTab === 'folha' && (
@@ -1925,8 +1947,9 @@ export default function App() {
                               value={newPortalUserRole}
                               onChange={(e) => setNewPortalUserRole(e.target.value)}
                             >
-                              <option value="user" className="bg-[#111420]">Gestor (Apenas visualiza/lança dados)</option>
-                              <option value="admin" className="bg-[#111420]">Administrador (Pode gerenciar gestores)</option>
+                              <option value="financeiro" className="bg-[#111420]">Financeiro (Lança, edita e baixa títulos)</option>
+                              <option value="consulta" className="bg-[#111420]">Consulta (Somente leitura)</option>
+                              <option value="admin" className="bg-[#111420]">Administrador (Acesso total + Usuários + Auditoria)</option>
                             </select>
                           </div>
                           <button
@@ -1954,28 +1977,56 @@ export default function App() {
                         ) : (
                           <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
                             {portalUsers.map((u) => (
-                              <div key={u.id} className="flex items-center justify-between p-3 rounded-xl bg-surface-variant/20 border border-surface-variant/40 hover:border-surface-variant transition">
-                                <div className="space-y-0.5">
-                                  <p className="text-xs font-bold text-white flex items-center gap-2">
+                              <div key={u.id} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-surface-variant/20 border border-surface-variant/40 hover:border-surface-variant transition">
+                                <div className="space-y-0.5 min-w-0">
+                                  <p className="text-xs font-bold text-white flex items-center gap-2 truncate">
                                     {u.name}
                                     {u.role === 'admin' && (
-                                      <span className="bg-primary/20 text-primary border border-primary/20 text-[11px] px-1.5 py-0.5 rounded-md font-bold uppercase">Admin</span>
+                                      <span className="bg-primary/20 text-primary border border-primary/20 text-[10px] px-1.5 py-0.5 rounded-md font-bold uppercase">Admin</span>
+                                    )}
+                                    {u.role === 'consulta' && (
+                                      <span className="bg-sky-500/20 text-sky-300 border border-sky-500/20 text-[10px] px-1.5 py-0.5 rounded-md font-bold uppercase">Consulta</span>
                                     )}
                                   </p>
-                                  <p className="text-[10px] text-on-surface-variant">{u.email}</p>
+                                  <p className="text-[10px] text-on-surface-variant truncate">{u.email}</p>
                                 </div>
-                                <button
-                                  onClick={() => handleDeletePortalUser(u.id)}
-                                  className="text-tertiary/60 hover:text-tertiary hover:bg-tertiary/10 p-2 rounded-lg transition"
-                                  title="Excluir gestor"
-                                >
-                                  <Trash2 size={16} />
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <select
+                                    value={u.role === 'user' ? 'financeiro' : u.role}
+                                    onChange={async (e) => {
+                                      try {
+                                        await api.updateUserRole(u.id, e.target.value);
+                                        showNotification(`Perfil de ${u.name} atualizado para ${e.target.value}.`, 'success');
+                                        fetchPortalUsers();
+                                      } catch (err: any) {
+                                        showNotification(err?.message || 'Erro ao alterar perfil.', 'error');
+                                      }
+                                    }}
+                                    className="bg-[#111420] border border-surface-variant rounded-lg px-2 py-1 text-[11px] text-white outline-none focus:border-primary"
+                                    title="Alterar perfil de acesso"
+                                  >
+                                    <option value="admin">Admin</option>
+                                    <option value="financeiro">Financeiro</option>
+                                    <option value="consulta">Consulta</option>
+                                  </select>
+                                  <button
+                                    onClick={() => handleDeletePortalUser(u.id)}
+                                    className="text-tertiary/60 hover:text-tertiary hover:bg-tertiary/10 p-2 rounded-lg transition"
+                                    title="Excluir gestor"
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>
                         )}
                       </div>
+                    </div>
+
+                    {/* Log de Auditoria (Fase 3 - Apenas Admin) */}
+                    <div className="pt-6 border-t border-surface-variant">
+                      <AuditLogsPanel />
                     </div>
                   </div>
                 )}
@@ -2112,6 +2163,91 @@ export default function App() {
                             )}
                           </span>
                         ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-8 border-t border-surface-variant">
+                  <h4 className="text-sm font-bold text-primary mb-4 uppercase tracking-widest">Centros de Custo / Unidades</h4>
+                  <div className="space-y-4 max-w-3xl mx-auto">
+                    <div className="glass-card p-4">
+                      <div className="grid grid-cols-12 gap-2">
+                        <div className="col-span-4">
+                          <p className="text-[10px] font-bold uppercase text-on-surface-variant mb-1">Código</p>
+                          <input
+                            value={newCentroCusto.codigo}
+                            onChange={(e) => setNewCentroCusto(prev => ({ ...prev, codigo: e.target.value }))}
+                            placeholder="Ex: CC07"
+                            className="w-full bg-surface-variant/20 border border-surface-variant rounded-lg px-3 py-2 text-sm outline-none focus:border-primary"
+                          />
+                        </div>
+                        <div className="col-span-8">
+                          <p className="text-[10px] font-bold uppercase text-on-surface-variant mb-1">Nome do Centro de Custo / Unidade</p>
+                          <input
+                            value={newCentroCusto.nome}
+                            onChange={(e) => setNewCentroCusto(prev => ({ ...prev, nome: e.target.value }))}
+                            placeholder="Ex: Ensino Fundamental / Unidade Sul"
+                            className="w-full bg-surface-variant/20 border border-surface-variant rounded-lg px-3 py-2 text-sm outline-none focus:border-primary"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end mt-3">
+                        <button
+                          onClick={async () => {
+                            try {
+                              if (!newCentroCusto.codigo.trim() || !newCentroCusto.nome.trim()) {
+                                showNotification('Preencha código e nome do centro de custo.', 'error');
+                                return;
+                              }
+                              await api.createCentroCusto({
+                                codigo: newCentroCusto.codigo.trim(),
+                                nome: newCentroCusto.nome.trim(),
+                              });
+                              setNewCentroCusto({ codigo: '', nome: '' });
+                              await fetchCentrosCusto();
+                              showNotification('Centro de custo cadastrado!', 'success');
+                            } catch (e: any) {
+                              showNotification(e?.message || 'Erro ao cadastrar centro de custo.', 'error');
+                            }
+                          }}
+                          className="bg-secondary/10 text-secondary px-4 py-2 rounded-lg text-xs font-bold border border-secondary/20 hover:bg-secondary/20 transition"
+                        >
+                          Cadastrar Centro de Custo
+                        </button>
+                      </div>
+                    </div>
+                    <div className="glass-card p-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-auto pr-1">
+                        {safeCentrosCusto.map((cc) => (
+                          <div key={cc.id} className="flex items-center justify-between border border-surface-variant rounded-lg px-3 py-2">
+                            <span className="text-xs font-medium">
+                              <strong className="text-primary mr-1.5">{cc.codigo}</strong>
+                              {cc.nome}
+                            </span>
+                            {apiAuth.isAdmin() && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!window.confirm(`Desativar o centro de custo "${cc.codigo} - ${cc.nome}"?`)) return;
+                                  try {
+                                    await api.deleteCentroCusto(cc.id);
+                                    await fetchCentrosCusto();
+                                    showNotification('Centro de custo desativado.', 'success');
+                                  } catch (e: any) {
+                                    showNotification(e?.message || 'Erro ao desativar centro de custo.', 'error');
+                                  }
+                                }}
+                                className="text-[10px] text-tertiary hover:underline font-bold"
+                              >
+                                Desativar
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        {safeCentrosCusto.length === 0 && (
+                          <p className="text-xs text-on-surface-variant col-span-2 text-center py-4">Nenhum centro de custo cadastrado.</p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2450,6 +2586,7 @@ export default function App() {
           suppliers={safeSuppliers}
           banks={safeBanks}
           contasContabeis={safeContasContabeis}
+          centrosCusto={safeCentrosCusto}
           companyOptions={safeCompanyOptions}
           setShowNewTxModal={setShowNewTxModal}
           onSuccess={() => {
@@ -2554,6 +2691,7 @@ export default function App() {
           suppliers={safeSuppliers}
           banks={safeBanks}
           contasContabeis={safeContasContabeis}
+          centrosCusto={safeCentrosCusto}
           companyOptions={safeCompanyOptions}
           onClose={() => setEditingTx(null)}
           onUndoUnify={undoUnifyBatch}

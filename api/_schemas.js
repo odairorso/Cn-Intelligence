@@ -1,4 +1,4 @@
-﻿import { z } from 'zod';
+import { z } from 'zod';
 
 // Data real de calendário: o regex antigo aceitava 2026-99-99 e o Postgres
 // respondia 500 em vez de 400. Round-trip por UTC evita 31/02, 29/02 em
@@ -22,6 +22,9 @@ export const TransactionSchema = z.object({
   tipo: z.enum(['RECEITA', 'DESPESA', 'TRANSFERENCIA']),
   numero_boleto: z.string().optional().nullable(),
   conta_contabil_id: z.coerce.number().finite("Conta contábil inválida").optional().nullable(),
+  centro_custo_id: z.coerce.number().finite("Centro de custo inválido").optional().nullable(),
+  conciliado_ofx: z.boolean().optional().nullable(),
+  ofx_fitid: z.string().optional().nullable(),
   juros: z.coerce.number().finite("Juros inválido").optional().nullable(),
 });
 
@@ -65,6 +68,27 @@ export const ContaContabilSchema = z.object({
   codigo: z.string().min(1),
   nome: z.string().min(1),
   tipo: z.enum(['RECEITA', 'DESPESA']),
+});
+
+export const CentroCustoSchema = z.object({
+  uid: z.string(),
+  codigo: z.string().min(1),
+  nome: z.string().min(1),
+});
+
+export const RecorrenciaSchema = z.object({
+  uid: z.string(),
+  fornecedor: z.string().min(1, "Fornecedor é obrigatório"),
+  descricao: z.string().min(1, "Descrição é obrigatória"),
+  empresa: z.string().optional().default('CN'),
+  tipo: z.enum(['RECEITA', 'DESPESA']),
+  valor: coercedMoney('Valor').refine((v) => v > 0, 'Valor deve ser maior que zero'),
+  dia_vencimento: z.coerce.number().int().min(1).max(31),
+  frequencia: z.enum(['MENSAL', 'QUINZENAL', 'ANUAL']).default('MENSAL'),
+  conta_contabil_id: z.coerce.number().finite().optional().nullable(),
+  centro_custo_id: z.coerce.number().finite().optional().nullable(),
+  banco: z.string().optional().nullable(),
+  ativo: z.boolean().optional().default(true),
 });
 
 export const ExtractBoletoSchema = z.object({

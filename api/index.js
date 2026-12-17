@@ -332,6 +332,12 @@ export default async function handler(req, res) {
     if (req.authUid === 'guest') {
       return res.status(403).json({ error: 'Usuário guest não autorizado.' });
     }
+
+    // RBAC: perfil "consulta" tem acesso somente leitura (bloqueia qualquer mutação)
+    const isReadOnlyLogout = route === 'auth-logout' || route === 'logout';
+    if (req.authRole === 'consulta' && !isReadOnlyLogout && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      return res.status(403).json({ error: 'Perfil Consulta possui acesso somente leitura.' });
+    }
   } else {
     if (route === 'folha-push') {
       // Rota de integração: autenticada por FOLHA_INTEGRATION_TOKEN no handler.
@@ -380,6 +386,10 @@ export default async function handler(req, res) {
         case 'suppliers-merge-auto': { const m = await import('./_handlers/suppliers.js'); return m.handleSuppliersMergeAuto(req, res); }
         case 'banks': { const m = await import('./_handlers/banks.js'); return id ? m.handleBankById(req, res) : m.handleBanks(req, res); }
         case 'contas-contabeis': { const m = await import('./_handlers/banks.js'); return m.handleContasContabeis(req, res); }
+        case 'centros-custo': { const m = await import('./_handlers/banks.js'); return m.handleCentrosCusto(req, res); }
+        case 'recorrencias': { const m = await import('./_handlers/recorrencias.js'); return m.handleRecorrencias(req, res); }
+        case 'recorrencias-gerar': { const m = await import('./_handlers/recorrencias.js'); return m.handleGerarRecorrencias(req, res); }
+        case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
         case 'save-boleto-pattern': { const m = await import('./_handlers/boleto.js'); return m.handleSaveBoletoPattern(req, res); }
         case 'boleto-patterns': { const m = await import('./_handlers/boleto.js'); return id ? m.handleDeleteBoletoPattern(req, res) : m.handleBoletoPatterns(req, res); }

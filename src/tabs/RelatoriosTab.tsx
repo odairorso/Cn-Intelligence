@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Transaction, TransactionStatus, ContaContabil } from '../types';
+import { Transaction, TransactionStatus, ContaContabil, CentroCusto } from '../types';
 import { cn, isRevenueTransaction, normalizeCompanyKey, dateSortKey, formatBRL, stripAccents, matchesAccountType, escapeHtml } from '../lib/utils';
 import { calcularTotaisRelatorio } from '../lib/relatorioTotais';
 import { DEFAULT_COMPANIES } from '../lib/constants';
 import { api } from '../api';
-import { Printer, Search, ChevronDown } from 'lucide-react';
+import { Printer, Search, ChevronDown, FileText, Calculator, CalendarClock } from 'lucide-react';
+import { DreGerencialPanel } from '../components/DreGerencialPanel';
+import { AgingReportPanel } from '../components/AgingReportPanel';
 
 // Item 3 da auditoria: o backend limita a resposta; o relatório pede o máximo
 // e avisa na UI quando o corte é atingido (totais/PDF podem ficar incompletos).
@@ -33,10 +35,13 @@ interface RelatoriosTabProps {
     dateField?: 'vencimento' | 'pagamento'
   ) => Promise<void>;
   contasContabeis: ContaContabil[];
+  centrosCusto?: CentroCusto[];
   companyOptions?: string[];
 }
 
-const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOptions = [] }: Omit<RelatoriosTabProps, 'transactions' | 'fetchTransactions'>) => {
+const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, centrosCusto = [], companyOptions = [] }: Omit<RelatoriosTabProps, 'transactions' | 'fetchTransactions'>) => {
+  const [activeSubTab, setActiveSubTab] = useState<'EXTRATO' | 'DRE' | 'AGING'>('EXTRATO');
+  const [selectedCentroCusto, setSelectedCentroCusto] = useState<string>('TODOS');
   const [reportTransactions, setReportTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [dateField, setDateField] = useState<'vencimento' | 'pagamento'>('vencimento');
@@ -148,6 +153,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
 
   useEffect(() => {
     const contaId = selectedContaContabil === 'TODOS' ? undefined : Number(selectedContaContabil);
+    const centroCustoId = selectedCentroCusto === 'TODOS' ? undefined : Number(selectedCentroCusto);
     const apiStatus =
       selectedStatus === 'TODOS'
         ? undefined
@@ -179,7 +185,8 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
           queryStartDate,
           queryEndDate,
           dateField,
-          controller.signal
+          controller.signal,
+          Number.isFinite(centroCustoId as any) ? (centroCustoId as number) : undefined
         );
         // Evita que uma resposta antiga sobrescreva a mais recente.
         if (!cancelled) setReportTransactions(Array.isArray(data) ? data : []);
@@ -210,6 +217,7 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
     selectedTipo,
     selectedStatus,
     selectedContaContabil,
+    selectedCentroCusto,
     dateField
   ]);
 
@@ -545,8 +553,83 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      {/* Navegação de Sub-Relatórios (Fase 1) */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-surface-variant pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('EXTRATO')}
+          className={cn(
+            'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition',
+            activeSubTab === 'EXTRATO'
+              ? 'bg-primary text-background shadow'
+              : 'bg-surface-variant/20 text-on-surface-variant hover:text-on-surface'
+          )}
+        >
+          <FileText size={15} /> Extrato Analítico
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('DRE')}
+          className={cn(
+            'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition',
+            activeSubTab === 'DRE'
+              ? 'bg-primary text-background shadow'
+              : 'bg-surface-variant/20 text-on-surface-variant hover:text-on-surface'
+          )}
+        >
+          <Calculator size={15} /> DRE Gerencial
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('AGING')}
+          className={cn(
+            'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition',
+            activeSubTab === 'AGING'
+              ? 'bg-primary text-background shadow'
+              : 'bg-surface-variant/20 text-on-surface-variant hover:text-on-surface'
+          )}
+        >
+          <CalendarClock size={15} /> Vencimentos (Aging)
+        </button>
+      </div>
+
+      {activeSubTab === 'DRE' && (
+        <DreGerencialPanel
+          contasContabeis={contasContabeis}
+          centrosCusto={centrosCusto}
+          companyOptions={companies.map((c) => c.value)}
+        />
+      )}
+
+      {activeSubTab === 'AGING' && (
+        <AgingReportPanel
+          centrosCusto={centrosCusto}
+          companyOptions={companies.map((c) => c.value)}
+        />
+      )}
+
+      {activeSubTab === 'EXTRATO' && (
+      <div className="space-y-8">
       <div className="glass-card p-6 flex flex-wrap gap-4 items-end">
+        {centrosCusto.length > 0 && (
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold text-on-surface-variant uppercase">Centro de Custo</label>
+            <select
+              className="w-full bg-surface border border-white/10 rounded-lg px-4 py-2 text-sm outline-none focus:border-primary text-on-surface"
+              style={{ backgroundColor: '#1e1e2e' }}
+              value={selectedCentroCusto}
+              onChange={e => setSelectedCentroCusto(e.target.value)}
+            >
+              <option value="TODOS" className="bg-surface text-on-surface">Todos</option>
+              {centrosCusto.filter(c => c.ativo !== false).map(cc => (
+                <option key={cc.id} value={String(cc.id)} className="bg-surface text-on-surface">
+                  {cc.codigo} - {cc.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="space-y-1">
           <label className="text-[10px] font-bold text-on-surface-variant uppercase">Filtro por</label>
           <select
@@ -1019,6 +1102,8 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, companyOption
           </div>
         )}
       </div>
+      </div>
+      )}
     </div>
   );
 };

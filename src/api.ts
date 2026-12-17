@@ -1,4 +1,4 @@
-import type { Transaction, Supplier, Bank, ContaContabil } from './types';
+import type { Transaction, Supplier, Bank, ContaContabil, CentroCusto, Recorrencia, AuditLogEntry } from './types';
 
 // O backend no Vercel usa api/index.js com roteamento por ?route=
 const API_BASE = '/api';
@@ -204,6 +204,14 @@ export const apiAuth = {
     const user = getUser();
     return user ? user.role === 'admin' : false;
   },
+  getRole: (): string => {
+    const user = getUser();
+    return user?.role || 'financeiro';
+  },
+  canWrite: (): boolean => {
+    const user = getUser();
+    return Boolean(user && user.role !== 'consulta');
+  },
 };
 
 // --------------------------------------------------------------
@@ -224,7 +232,8 @@ export const api = {
     startDate?: string,
     endDate?: string,
     dateField?: 'vencimento' | 'pagamento',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    centro_custo_id?: number
   ): Promise<Transaction[]> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const params = new URLSearchParams();
@@ -239,6 +248,7 @@ export const api = {
     if (empresa) params.append('empresa', empresa);
     if (status) params.append('status', status);
     if (typeof conta_contabil_id === 'number') params.append('conta_contabil_id', String(conta_contabil_id));
+    if (typeof centro_custo_id === 'number') params.append('centro_custo_id', String(centro_custo_id));
     if (startDate) params.append('startDate', startDate);
     if (endDate) params.append('endDate', endDate);
     if (dateField) params.append('dateField', dateField);
@@ -527,6 +537,112 @@ export const api = {
       body: JSON.stringify(data),
     });
     if (!res.ok) throw new Error('Failed to update conta contábil');
+    return res.json();
+  },
+
+  // ─── Centros de Custo ──────────────────────────────────────────────────────
+  async getCentrosCusto(): Promise<CentroCusto[]> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=centros-custo`);
+    if (!res.ok) throw await buildHttpError(res, 'Failed to fetch centros de custo');
+    return res.json();
+  },
+
+  async createCentroCusto(data: { codigo: string; nome: string }): Promise<CentroCusto> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=centros-custo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Failed to create centro de custo');
+    return res.json();
+  },
+
+  async updateCentroCusto(id: number, data: Partial<CentroCusto>): Promise<CentroCusto> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=centros-custo&id=${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Failed to update centro de custo');
+    return res.json();
+  },
+
+  async deleteCentroCusto(id: number): Promise<void> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=centros-custo&id=${id}`, { method: 'DELETE' });
+    if (!res.ok) throw await buildHttpError(res, 'Failed to delete centro de custo');
+  },
+
+  // ─── Recorrências ──────────────────────────────────────────────────────────
+  async getRecorrencias(): Promise<Recorrencia[]> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=recorrencias`);
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao carregar recorrências');
+    return res.json();
+  },
+
+  async createRecorrencia(data: Omit<Recorrencia, 'id' | 'uid' | 'ultima_geracao' | 'created_at'>): Promise<Recorrencia> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=recorrencias`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao criar recorrência');
+    return res.json();
+  },
+
+  async updateRecorrencia(id: string, data: Partial<Recorrencia>): Promise<Recorrencia> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=recorrencias&id=${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao atualizar recorrência');
+    return res.json();
+  },
+
+  async deleteRecorrencia(id: string): Promise<void> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=recorrencias&id=${id}`, { method: 'DELETE' });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao excluir recorrência');
+  },
+
+  async gerarRecorrencias(competencia: string, recorrencia_id?: string): Promise<{ competencia: string; created: number; skipped: number }> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=recorrencias-gerar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ competencia, recorrencia_id }),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao gerar lançamentos recorrentes');
+    return res.json();
+  },
+
+  // ─── Auditoria & RBAC ──────────────────────────────────────────────────────
+  async updateUserRole(id: string, role: string): Promise<any> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=auth-users&id=${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role }),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao atualizar perfil do usuário');
+    return res.json();
+  },
+
+  async getAuditLogs(params?: { action?: string; search?: string; limit?: number }): Promise<AuditLogEntry[]> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const qs = new URLSearchParams({ route: 'audit-logs' });
+    if (params?.action && params.action !== 'TODOS') qs.append('action', params.action);
+    if (params?.search) qs.append('search', params.search);
+    if (params?.limit) qs.append('limit', String(params.limit));
+    const res = await fetchWithSecurity(`${API_BASE}?${qs.toString()}`);
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao carregar log de auditoria');
     return res.json();
   },
 

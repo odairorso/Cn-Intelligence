@@ -30,6 +30,9 @@ export interface Transaction {
   juros?: number;
   numero_boleto?: string;
   conta_contabil_id?: number;
+  centro_custo_id?: number | null;
+  conciliado_ofx?: boolean;
+  ofx_fitid?: string | null;
   observacao?: string;
   created_at?: string;
   updated_at?: string;
@@ -69,4 +72,40 @@ export interface ContaContabil {
   nome: string;
   tipo: string;
   ativo: boolean;
+}
+
+export interface CentroCusto {
+  id: number;
+  codigo: string;
+  nome: string;
+  ativo: boolean;
+}
+
+export interface Recorrencia {
+  id: string;
+  uid: string;
+  fornecedor: string;
+  descricao: string;
+  empresa: string;
+  tipo: 'RECEITA' | 'DESPESA';
+  valor: number;
+  dia_vencimento: number;
+  frequencia: 'MENSAL' | 'QUINZENAL' | 'ANUAL';
+  conta_contabil_id?: number | null;
+  centro_custo_id?: number | null;
+  banco?: string | null;
+  ativo: boolean;
+  ultima_geracao?: string | null;
+  created_at?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  user_uid: string;
+  action: string;
+  tabela: string;
+  record_id?: string | null;
+  dados_antigos?: Record<string, any> | null;
+  dados_novos?: Record<string, any> | null;
+  created_at: string;
 }

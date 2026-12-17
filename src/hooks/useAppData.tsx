@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { api, apiAuth, decodeJwtPayload } from '../api';
-import type { Transaction, Supplier, Bank, ContaContabil } from '../types';
+import type { Transaction, Supplier, Bank, ContaContabil, CentroCusto } from '../types';
 import { DEFAULT_COMPANIES } from '../lib/constants';
 import { normalizeCompanyKey, formatBRL, toInputDate, todayInputDate } from '../lib/utils';
 
@@ -76,6 +76,7 @@ interface AppDataState {
   suppliers: Supplier[];
   banks: Bank[];
   contasContabeis: ContaContabil[];
+  centrosCusto: CentroCusto[];
   boletoPatterns: any[];
   globalStats: any;
   activeFilters: {
@@ -128,6 +129,7 @@ type AppDataActions = {
   updateBank: (id: string, data: Partial<Bank>) => Promise<void>;
   deleteBank: (id: string) => Promise<void>;
   fetchContasContabeis: () => Promise<void>;
+  fetchCentrosCusto: () => Promise<void>;
   fetchBoletoPatterns: (force?: boolean) => Promise<void>;
   saveBoletoPattern: (data: Record<string, any>) => Promise<void>;
   deleteBoletoPattern: (id: number) => Promise<void>;
@@ -152,7 +154,7 @@ const AppDataContext = createContext<AppDataContextValue | null>(null);
 // Contextos separados para subscriptions otimizadas
 // - useDataContext: apenas dados (transactions, suppliers, etc.)
 // - useUIContext: apenas UI (auth, loading, notificações, etc.)
-const DataSubContext = createContext<Pick<AppDataState, 'transactions' | 'suppliers' | 'banks' | 'contasContabeis' | 'boletoPatterns' | 'globalStats' | 'loadingTransactions' | 'isLoadingMore' | 'hasMoreTransactions'> | null>(null);
+const DataSubContext = createContext<Pick<AppDataState, 'transactions' | 'suppliers' | 'banks' | 'contasContabeis' | 'centrosCusto' | 'boletoPatterns' | 'globalStats' | 'loadingTransactions' | 'isLoadingMore' | 'hasMoreTransactions'> | null>(null);
 const UISubContext = createContext<Pick<AppDataState, 'isAuthorized' | 'userEmail' | 'displayName' | 'companyOptions' | 'notification' | 'isLoading' | 'balance' | 'activeFilters'> | null>(null);
 
 // Hooks otimizados: só re-renderizam quando o contexto específico muda
@@ -183,6 +185,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [contasContabeis, setContasContabeis] = useState<ContaContabil[]>([]);
+  const [centrosCusto, setCentrosCusto] = useState<CentroCusto[]>([]);
   const [boletoPatterns, setBoletoPatterns] = useState<any[]>([]);
   const [globalStats, setGlobalStats] = useState<any>(null);
   const [activeFilters, setActiveFilters] = useState({
@@ -342,6 +345,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
     setSuppliers([]);
     setBanks([]);
     setContasContabeis([]);
+    setCentrosCusto([]);
     setGlobalStats(null);
     setTransactionPage(0);
     setHasMoreTransactions(true);
@@ -766,6 +770,17 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
     }
   }, [showNotification]);
 
+  const fetchCentrosCusto = useCallback(async () => {
+    if (!apiAuth.isAuthenticated()) return;
+    try {
+      const data = await api.getCentrosCusto();
+      setCentrosCusto(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      if (err.message?.includes('Autenticação')) setIsAuthorized(false);
+      else console.error('[fetchCentrosCusto]', err.message);
+    }
+  }, []);
+
   const fetchBoletoPatterns = useCallback(async (_force = false) => {
     if (!apiAuth.isAuthenticated()) return;
     try {
@@ -904,23 +919,24 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
       fetchSuppliers(),
       fetchBanks(),
       fetchContasContabeis(),
+      fetchCentrosCusto(),
       fetchBoletoPatterns(),
       fetchTransactions(),
     ])
       .finally(() => setIsLoading(false));
-  }, [isAuthorized, fetchBanks, fetchBoletoPatterns, fetchContasContabeis, fetchSuppliers, fetchTransactions]);
+  }, [isAuthorized, fetchBanks, fetchBoletoPatterns, fetchCentrosCusto, fetchContasContabeis, fetchSuppliers, fetchTransactions]);
 
   // --------------------------------------------------------------
   // Provider - optimized with useMemo to prevent unnecessary re-renders
   // --------------------------------------------------------------
   const stateValue = useMemo(() => ({
     transactions, transactionPage, hasMoreTransactions,
-    loadingTransactions, suppliers, banks, contasContabeis, boletoPatterns, globalStats,
+    loadingTransactions, suppliers, banks, contasContabeis, centrosCusto, boletoPatterns, globalStats,
     activeFilters, isAuthorized, userEmail, displayName, balance,
     companyOptions, notification, isLoading, isLoadingMore,
   }), [
     transactions, transactionPage, hasMoreTransactions,
-    loadingTransactions, suppliers, banks, contasContabeis, boletoPatterns, globalStats,
+    loadingTransactions, suppliers, banks, contasContabeis, centrosCusto, boletoPatterns, globalStats,
     activeFilters, isAuthorized, userEmail, displayName, balance,
     companyOptions, notification, isLoading, isLoadingMore,
   ]);
@@ -953,6 +969,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
     updateBank,
     deleteBank,
     fetchContasContabeis,
+    fetchCentrosCusto,
     fetchBoletoPatterns,
     saveBoletoPattern,
     deleteBoletoPattern,
@@ -972,7 +989,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
     fetchSuppliers, addSupplier, updateSupplier, deleteSupplier,
     mergeSuppliers, mergeSuppliersAuto, syncSuppliers,
     fetchBanks, addBank, updateBank, deleteBank,
-    fetchContasContabeis, fetchBoletoPatterns, saveBoletoPattern,
+    fetchContasContabeis, fetchCentrosCusto, fetchBoletoPatterns, saveBoletoPattern,
     deleteBoletoPattern, fetchStats, setupTables, exportBackup,
     addCompanyOption, removeCompanyOption, updateCompanyOption,
     showNotification, extractBoleto, importBoletoOFX,
@@ -982,10 +999,10 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
 
   // Sub-contexts for optimized subscriptions
   const dataSubValue = useMemo(() => ({
-    transactions, suppliers, banks, contasContabeis, boletoPatterns, globalStats,
+    transactions, suppliers, banks, contasContabeis, centrosCusto, boletoPatterns, globalStats,
     loadingTransactions, isLoadingMore, hasMoreTransactions,
   }), [
-    transactions, suppliers, banks, contasContabeis, boletoPatterns, globalStats,
+    transactions, suppliers, banks, contasContabeis, centrosCusto, boletoPatterns, globalStats,
     loadingTransactions, isLoadingMore, hasMoreTransactions,
   ]);
 

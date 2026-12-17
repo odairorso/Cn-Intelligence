@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'motion/react';
 import { Search, ChevronDown } from 'lucide-react';
-import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
+import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil, CentroCusto } from '../types';
 import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, findContaByTypeAhead } from '../lib/utils';
 import { DialogA11y } from '../components/ui/DialogA11y';
 import { api, apiAuth } from '../api';
@@ -10,6 +10,7 @@ interface NewTxModalProps {
   suppliers: Supplier[];
   banks: Bank[];
   contasContabeis: ContaContabil[];
+  centrosCusto?: CentroCusto[];
   companyOptions: string[];
   setShowNewTxModal: (show: boolean) => void;
   onSuccess: () => void;
@@ -28,7 +29,7 @@ function incrementDocumentNumber(base: string, offset: number): string {
   return base.slice(0, index) + paddedNumStr + base.slice(index + numStr.length);
 }
 
-const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShowNewTxModal, onSuccess, initialTipo = 'DESPESA' }: NewTxModalProps) => {
+const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], companyOptions, setShowNewTxModal, onSuccess, initialTipo = 'DESPESA' }: NewTxModalProps) => {
   const [formData, setFormData] = useState({
     fornecedor: '',
     descricao: '',
@@ -42,6 +43,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
     banco: '',
     tipo: initialTipo as 'RECEITA' | 'DESPESA',
     conta_contabil_id: undefined as number | undefined,
+    centro_custo_id: undefined as number | undefined,
     numero_boleto: '',
     ocorrencia: '',
   });
@@ -168,6 +170,7 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
           banco: formData.status === 'PAGO' ? formData.banco : null,
           tipo: formData.tipo,
           conta_contabil_id: formData.conta_contabil_id,
+          centro_custo_id: formData.centro_custo_id ?? null,
           numero_boleto: baseNumber ? incrementDocumentNumber(baseNumber, i) : null
         };
       });
@@ -566,6 +569,22 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, companyOptions, setShow
                   = R$ {(parseMoneyToNumber(formData.valor) / Math.max(1, Number(formData.parcelas) || 1)).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/parcela
                 </span>
               )}
+            </div>
+          )}
+          {centrosCusto.length > 0 && (
+            <div>
+              <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Centro de Custo / Unidade</label>
+              <select
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
+                style={{ backgroundColor: '#161b2a' }}
+                value={formData.centro_custo_id ?? ''}
+                onChange={e => setFormData({ ...formData, centro_custo_id: e.target.value ? Number(e.target.value) : undefined })}
+              >
+                <option value="" className="bg-[#161b2a] text-on-surface">Não informado</option>
+                {centrosCusto.filter(c => c.ativo !== false).map(c => (
+                  <option key={c.id} value={c.id} className="bg-[#161b2a] text-on-surface">{c.codigo} - {c.nome}</option>
+                ))}
+              </select>
             </div>
           )}
           {formData.status === 'PAGO' && (

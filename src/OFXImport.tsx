@@ -53,6 +53,10 @@ export interface OFXTransaction {
   vencimento: string;    // formato DD/MM/AAAA para a API
   duplicate: boolean;
   selected: boolean;
+  // Conciliação bancária inteligente (Fase 2)
+  matchedTxId?: string;
+  matchedTxLabel?: string;
+  reconcile?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +243,70 @@ export function isOfxDuplicateRow(row: OFXTransaction, index: OfxDedupIndex): bo
   return false;
 }
 
+function parseBrOrIsoToUtcMs(raw?: string): number | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const ms = Date.parse(`${s.slice(0, 10)}T00:00:00Z`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (m) {
+    const ms = Date.parse(`${m[3]}-${m[2]}-${m[1]}T00:00:00Z`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+/**
+ * Conciliação Bancária Inteligente (Fase 2):
+ * Encontra um título em aberto (PENDENTE/VENCIDO) correspondente ao movimento OFX
+ * pelo mesmo tipo, valor (tolerância R$ 0,01) e proximidade de data (até 7 dias)
+ * ou semelhança do fornecedor.
+ */
+export function findOfxPendingMatch(
+  row: OFXTransaction,
+  transactions: Transaction[],
+  usedIds: Set<string>
+): Transaction | null {
+  const rowAmt = Math.abs(Number(row.trnamt) || 0);
+  if (rowAmt <= 0) return null;
+  const rowMs = parseBrOrIsoToUtcMs(row.dtposted || row.vencimento);
+  const rowNorm = normalizeSupplierName(row.fornecedor || row.memo);
+  const MS_PER_DAY = 86_400_000;
+
+  let best: { tx: Transaction; score: number } | null = null;
+
+  for (const tx of transactions) {
+    if (!tx.id || usedIds.has(String(tx.id))) continue;
+    if (tx.status === 'PAGO' || Boolean(tx.pagamento)) continue;
+    if (String(tx.tipo || 'DESPESA').toUpperCase() !== row.tipo) continue;
+
+    const txAmt = Math.abs(Number(tx.valor) || 0);
+    if (Math.abs(txAmt - rowAmt) > 0.01) continue;
+
+    const txMs = parseBrOrIsoToUtcMs(tx.vencimento);
+    const diffDays = rowMs !== null && txMs !== null
+      ? Math.abs(Math.round((rowMs - txMs) / MS_PER_DAY))
+      : 999;
+
+    const txNorm = normalizeSupplierName(tx.fornecedor);
+    const nameMatch =
+      (txNorm.length >= 4 && rowNorm.includes(txNorm)) ||
+      (rowNorm.length >= 4 && txNorm.includes(rowNorm));
+
+    // Aceita se data estiver dentro de ±7 dias OU se nome bater e data dentro de ±30 dias
+    if (diffDays > 7 && !(nameMatch && diffDays <= 30)) continue;
+
+    const score = (nameMatch ? 100 : 0) + Math.max(0, 30 - diffDays);
+    if (!best || score > best.score) {
+      best = { tx, score };
+    }
+  }
+
+  return best ? best.tx : null;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -342,16 +410,28 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
           return;
         }
 
-        const withDuplicates = parsed.map((row) => ({
-          ...row,
-          duplicate: isDuplicate(row),
-          selected: !isDuplicate(row),   // Pré-seleciona apenas os não-duplicados
-        }));
+        const usedMatchIds = new Set<string>();
+        const withDuplicates = parsed.map((row) => {
+          const dup = isDuplicate(row);
+          const match = !dup ? findOfxPendingMatch(row, transactions, usedMatchIds) : null;
+          if (match?.id) usedMatchIds.add(String(match.id));
+          return {
+            ...row,
+            fornecedor: match?.fornecedor || row.fornecedor,
+            empresa: match?.empresa || row.empresa,
+            duplicate: dup,
+            selected: !dup,   // Pré-seleciona apenas os não-duplicados
+            matchedTxId: match?.id ? String(match.id) : undefined,
+            matchedTxLabel: match ? `${match.fornecedor} • Venc ${match.vencimento}` : undefined,
+            reconcile: Boolean(match),
+          };
+        });
 
         setOfxRows(withDuplicates);
         setStep('review');
+        const matchedCount = withDuplicates.filter((r) => r.reconcile).length;
         showNotification(
-          `${parsed.length} transação(ões) lida(s). Revise antes de importar.`,
+          `${parsed.length} transação(ões) lida(s)${matchedCount > 0 ? ` — ${matchedCount} correspondência(s) para conciliação automática` : ''}.`,
           'success'
         );
       } catch (err) {
@@ -404,18 +484,45 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
 
     setLoading(true);
     try {
-      const txList = toImport.map((row) => buildOfxImportPayload(row, apiAuth.getUid()));
+      const toReconcile = toImport.filter((r) => r.reconcile && r.matchedTxId);
+      const toCreate = toImport.filter((r) => !(r.reconcile && r.matchedTxId));
 
-      if (txList.length === 1) {
-        await api.createTransaction(txList[0]);
-      } else {
-        await api.createTransactionsBatch(txList as any);
+      let reconciledCount = 0;
+      for (const row of toReconcile) {
+        const dataMovimento = row.dtposted || row.vencimento;
+        await api.updateTransaction(row.matchedTxId!, {
+          status: 'PAGO',
+          pagamento: dataMovimento,
+          banco: row.banco || undefined,
+          conciliado_ofx: true,
+          ofx_fitid: row.fitid,
+          descricao: `${row.descricao} [OFX:${row.fitid}]`,
+        });
+        reconciledCount += 1;
       }
 
-      setImportCount(txList.length);
+      if (toCreate.length > 0) {
+        const txList = toCreate.map((row) => ({
+          ...buildOfxImportPayload(row, apiAuth.getUid() || ''),
+          conciliado_ofx: true,
+          ofx_fitid: row.fitid,
+        }));
+
+        if (txList.length === 1) {
+          await api.createTransaction(txList[0]);
+        } else {
+          await api.createTransactionsBatch(txList as any);
+        }
+      }
+
+      const totalProcessed = reconciledCount + toCreate.length;
+      setImportCount(totalProcessed);
       setStep('done');
       onSuccess();
-      showNotification(`${txList.length} lançamento(s) importado(s) com sucesso!`, 'success');
+      showNotification(
+        `${toCreate.length} lançado(s) e ${reconciledCount} conciliado(s) com sucesso!`,
+        'success'
+      );
     } catch (err: any) {
       console.error(err);
       const isDuplicate = err.message && (
@@ -770,6 +877,21 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                           <span className="text-[11px] font-black uppercase px-2 py-0.5 rounded bg-secondary/10 text-secondary border border-secondary/30">
                             Duplicado
                           </span>
+                        )}
+                        {!row.duplicate && row.matchedTxId && (
+                          <button
+                            type="button"
+                            onClick={() => updateRow(idx, { reconcile: !row.reconcile })}
+                            title={row.matchedTxLabel || 'Título pendente correspondente'}
+                            className={cn(
+                              'text-[10px] font-bold px-2 py-0.5 rounded border transition text-right max-w-[160px] truncate',
+                              row.reconcile
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+                                : 'bg-white/5 text-on-surface-variant border-white/15 line-through'
+                            )}
+                          >
+                            {row.reconcile ? `Conciliar: ${row.matchedTxLabel}` : 'Criar novo (não conciliar)'}
+                          </button>
                         )}
                         {/* Banco */}
                         <select

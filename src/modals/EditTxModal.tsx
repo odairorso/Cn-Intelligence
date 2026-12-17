@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { Search, ChevronDown, Layers, RotateCcw } from 'lucide-react';
-import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil } from '../types';
+import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil, CentroCusto } from '../types';
 import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, formatBRL, findContaByTypeAhead } from '../lib/utils';
 import { DialogA11y } from '../components/ui/DialogA11y';
 import { api } from '../api';
@@ -36,6 +36,7 @@ interface EditTxModalProps {
   suppliers: Supplier[];
   banks: Bank[];
   contasContabeis: ContaContabil[];
+  centrosCusto?: CentroCusto[];
   companyOptions: string[];
   onClose: () => void;
   onUndoUnify?: (id: string) => Promise<void> | void;
@@ -50,7 +51,7 @@ interface EditTxModalProps {
   ) => Promise<void> | void;
 }
 
-const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOptions, onClose, onUndoUnify, onSave }: EditTxModalProps) => {
+const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, centrosCusto = [], companyOptions, onClose, onUndoUnify, onSave }: EditTxModalProps) => {
   const initialNumInfo = parseNumeroBoleto(transaction.numero_boleto);
   const [confirmingUndoUnify, setConfirmingUndoUnify] = useState(false);
   const [isUndoingUnify, setIsUndoingUnify] = useState(false);
@@ -190,6 +191,7 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
       pagamento: formData.status === 'PAGO' && formData.pagamento ? toInputDate(formData.pagamento) : null,
       valor: finalValor,
       juros: finalJuros,
+      centro_custo_id: formData.centro_custo_id ?? null,
       numero_boleto: numeroBoletoFinal
     };
 
@@ -577,6 +579,23 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, companyOp
                   </p>
                 </div>
               )}
+            </div>
+          )}
+
+          {centrosCusto.length > 0 && (
+            <div>
+              <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1">Centro de Custo / Unidade</label>
+              <select
+                className="w-full bg-surface-variant/40 border border-white/10 rounded-sm px-4 py-3 text-sm outline-none focus:border-primary transition text-on-surface appearance-none"
+                style={{ backgroundColor: '#161b2a' }}
+                value={formData.centro_custo_id ?? ''}
+                onChange={e => setFormData({ ...formData, centro_custo_id: e.target.value ? Number(e.target.value) : null })}
+              >
+                <option value="" className="bg-[#161b2a] text-on-surface">Não informado</option>
+                {centrosCusto.filter(c => c.ativo !== false).map(c => (
+                  <option key={c.id} value={c.id} className="bg-[#161b2a] text-on-surface">{c.codigo} - {c.nome}</option>
+                ))}
+              </select>
             </div>
           )}
 

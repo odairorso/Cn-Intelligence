@@ -28,7 +28,7 @@ export async function handleTransactions(req, res) {
     try {
       const uid = req.authUid;
       const isAdmin = req.authRole === 'admin';
-      const { limit, offset, year, month, search, tipo, empresa, status, conta_contabil_id, startDate, endDate, dateField } = req.query;
+      const { limit, offset, year, month, search, tipo, empresa, status, conta_contabil_id, centro_custo_id, startDate, endDate, dateField } = req.query;
 
       if (!uid || uid === 'undefined' || uid === 'null') {
         return res.status(401).json({ error: 'Identificação de usuário (UID) obrigatória para esta operação.' });
@@ -69,6 +69,10 @@ export async function handleTransactions(req, res) {
       if (conta_contabil_id) {
         const ccid = parseInt(String(conta_contabil_id));
         if (Number.isFinite(ccid)) query = sql`${query} AND conta_contabil_id = ${ccid}`;
+      }
+      if (centro_custo_id) {
+        const ccostId = parseInt(String(centro_custo_id));
+        if (Number.isFinite(ccostId)) query = sql`${query} AND centro_custo_id = ${ccostId}`;
       }
 
       if (search) {
@@ -213,7 +217,7 @@ export async function handleTransactions(req, res) {
         return res.status(400).json({ error: `Dados inválidos: ${firstError}`, details: errors });
       }
 
-      const { fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id } = result.data;
+      const { fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id } = result.data;
 
       const vDate = vencimento;
       const pDate = pagamento ? parseDateToPg(pagamento) : null;
@@ -256,9 +260,9 @@ export async function handleTransactions(req, res) {
 
       const paidAtValue = status === 'PAGO' ? sql`NOW()` : null;
       const rows = await sql`
-        INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, created_by, paid_at)
+        INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, created_by, paid_at)
         VALUES (${uid}, ${fornecedor}, ${descricao || '-'}, ${empresa || 'Geral'},
-                ${vDate}, ${pDate}, ROUND(${valorNumber}::numeric, 2), ${status || 'PENDENTE'}, ${bancoValue}, ${tipo}, ${numero_boleto || null}, ${resolvedContaContabilId ?? null}, ${uid}, ${paidAtValue})
+                ${vDate}, ${pDate}, ROUND(${valorNumber}::numeric, 2), ${status || 'PENDENTE'}, ${bancoValue}, ${tipo}, ${numero_boleto || null}, ${resolvedContaContabilId ?? null}, ${centro_custo_id ?? null}, ${uid}, ${paidAtValue})
         RETURNING *`;
       await auditLog(uid, 'CREATE', rows[0].id, null, rows[0]);
       const tx = rows[0];
@@ -361,6 +365,9 @@ export async function handleTransactionById(req, res) {
       if (body.tipo !== undefined) fields.push(sql`tipo = ${body.tipo}`);
       if (body.numero_boleto !== undefined) fields.push(sql`numero_boleto = ${body.numero_boleto}`);
       if (body.conta_contabil_id !== undefined) fields.push(sql`conta_contabil_id = ${body.conta_contabil_id}`);
+      if (body.centro_custo_id !== undefined) fields.push(sql`centro_custo_id = ${body.centro_custo_id === '' ? null : body.centro_custo_id}`);
+      if (body.conciliado_ofx !== undefined) fields.push(sql`conciliado_ofx = ${Boolean(body.conciliado_ofx)}`);
+      if (body.ofx_fitid !== undefined) fields.push(sql`ofx_fitid = ${body.ofx_fitid || null}`);
 
       if (fields.length === 0) {
         return res.json(existing[0]);
@@ -550,10 +557,10 @@ export async function handleTransactionsBatch(req, res) {
           // Offset by index milliseconds to guarantee absolute ordering on batch insert
           const createdAt = new Date(baseTime + index).toISOString();
           const paidAt = tx.status === 'PAGO' ? createdAt : null;
-          return sql`(${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${uid}, ${createdAt}, ${paidAt})`;
+          return sql`(${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${uid}, ${createdAt}, ${paidAt})`;
         });
 
-        const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, created_by, created_at, paid_at)
+        const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, created_by, created_at, paid_at)
           VALUES ${sql.join(values, sql`, `)}
           ON CONFLICT DO NOTHING
           RETURNING id, numero_boleto`;
@@ -577,8 +584,8 @@ export async function handleTransactionsBatch(req, res) {
             const roundedVal = moneyForInsert(tx.valor);
             const createdAt = new Date(baseTime + p.i).toISOString();
             const paidAt = tx.status === 'PAGO' ? createdAt : null;
-            const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, created_by, created_at, paid_at)
-              VALUES (${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${uid}, ${createdAt}, ${paidAt})
+            const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, created_by, created_at, paid_at)
+              VALUES (${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${uid}, ${createdAt}, ${paidAt})
               ON CONFLICT DO NOTHING
               RETURNING id`;
             if (inserted.length === 0) continue; // boleto já importado

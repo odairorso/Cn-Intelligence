@@ -1,5 +1,5 @@
 import { sql } from '../_db.js';
-import { BankSchema, ContaContabilSchema } from '../_schemas.js';
+import { BankSchema, ContaContabilSchema, CentroCustoSchema } from '../_schemas.js';
 import { handleError } from '../_utils.js';
 
 // GET/POST /api?route=banks
@@ -237,5 +237,99 @@ export async function handleContasContabeis(req, res) {
       return handleError(res, e, 'banks.js handleContasContabeis DELETE');
     }
   }
+  return res.status(405).json({ error: 'Method not allowed' });
+}
+
+let centrosCustoTableReady = false;
+async function ensureCentrosCustoTable() {
+  if (centrosCustoTableReady) return;
+  await sql`CREATE TABLE IF NOT EXISTS centros_custo (
+    id SERIAL PRIMARY KEY,
+    codigo VARCHAR(20) UNIQUE NOT NULL,
+    nome VARCHAR(255) NOT NULL,
+    ativo BOOLEAN DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+  )`;
+  centrosCustoTableReady = true;
+}
+
+// GET/POST/PUT/DELETE /api?route=centros-custo
+export async function handleCentrosCusto(req, res) {
+  if (req.method === 'GET') {
+    try {
+      await ensureCentrosCustoTable();
+      const { ativo } = req.query;
+      const rows = (ativo === 'false')
+        ? await sql`SELECT * FROM centros_custo ORDER BY codigo ASC, nome ASC`
+        : await sql`SELECT * FROM centros_custo WHERE ativo = true ORDER BY codigo ASC, nome ASC`;
+      return res.json(rows);
+    } catch (e) {
+      return handleError(res, e, 'banks.js handleCentrosCusto GET');
+    }
+  }
+
+  if (req.method === 'POST') {
+    try {
+      const uid = req.authUid;
+      if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+      if (req.authRole !== 'admin') {
+        return res.status(403).json({ error: 'Acesso negado: apenas o administrador pode gerenciar centros de custo.' });
+      }
+      await ensureCentrosCustoTable();
+      const result = CentroCustoSchema.safeParse({ ...(req.body || {}), uid });
+      if (!result.success) {
+        return res.status(400).json({ error: 'Dados inválidos', details: result.error.flatten().fieldErrors });
+      }
+      const { codigo, nome } = result.data;
+      const rows = await sql`
+        INSERT INTO centros_custo (codigo, nome, ativo)
+        VALUES (${codigo.trim().toUpperCase()}, ${nome.trim()}, true)
+        ON CONFLICT (codigo) DO UPDATE SET nome = EXCLUDED.nome, ativo = true
+        RETURNING *`;
+      return res.status(201).json(rows[0]);
+    } catch (e) {
+      return handleError(res, e, 'banks.js handleCentrosCusto POST');
+    }
+  }
+
+  if (req.method === 'PUT') {
+    try {
+      const uid = req.authUid;
+      if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+      if (req.authRole !== 'admin') {
+        return res.status(403).json({ error: 'Acesso negado: apenas o administrador pode gerenciar centros de custo.' });
+      }
+      await ensureCentrosCustoTable();
+      const { id } = req.query;
+      const { codigo, nome, ativo } = req.body || {};
+      const rows = await sql`
+        UPDATE centros_custo SET
+          codigo = COALESCE(${codigo ? String(codigo).trim().toUpperCase() : null}, codigo),
+          nome = COALESCE(${nome ? String(nome).trim() : null}, nome),
+          ativo = COALESCE(${ativo}, ativo)
+        WHERE id = ${id}
+        RETURNING *`;
+      return res.json(rows[0]);
+    } catch (e) {
+      return handleError(res, e, 'banks.js handleCentrosCusto PUT');
+    }
+  }
+
+  if (req.method === 'DELETE') {
+    try {
+      const uid = req.authUid;
+      if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+      if (req.authRole !== 'admin') {
+        return res.status(403).json({ error: 'Acesso negado: apenas o administrador pode gerenciar centros de custo.' });
+      }
+      await ensureCentrosCustoTable();
+      const { id } = req.query;
+      await sql`UPDATE centros_custo SET ativo = false WHERE id = ${id}`;
+      return res.status(204).end();
+    } catch (e) {
+      return handleError(res, e, 'banks.js handleCentrosCusto DELETE');
+    }
+  }
+
   return res.status(405).json({ error: 'Method not allowed' });
 }

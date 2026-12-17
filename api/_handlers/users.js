@@ -30,7 +30,8 @@ export async function handleUsers(req, res) {
         }
 
         const cleanEmail = email.toLowerCase().trim();
-        const userRole = role === 'admin' ? 'admin' : 'user';
+        const allowedRoles = new Set(['admin', 'financeiro', 'consulta', 'user']);
+        const userRole = allowedRoles.has(role) ? role : 'financeiro';
 
         // Verifica se o usuário já existe
         const existing = await sql`
@@ -51,6 +52,38 @@ export async function handleUsers(req, res) {
 
         await logSecurity(req, res, `Usuário criado: ${cleanEmail} com papel ${userRole}`);
         return res.status(201).json({ message: 'Usuário cadastrado com sucesso!' });
+      }
+
+      case 'PUT': {
+        const { id } = req.query;
+        const { role } = req.body || {};
+        if (!id) return res.status(400).json({ error: 'ID do usuário é obrigatório.' });
+        const allowedRoles = new Set(['admin', 'financeiro', 'consulta', 'user']);
+        if (!allowedRoles.has(role)) {
+          return res.status(400).json({ error: 'Perfil inválido. Use admin, financeiro ou consulta.' });
+        }
+
+        const users = await sql`SELECT id, email, role FROM portal_users WHERE id = ${id}`;
+        if (!users || users.length === 0) {
+          return res.status(404).json({ error: 'Usuário não encontrado.' });
+        }
+
+        const target = users[0];
+        if (target.role === 'admin' && role !== 'admin') {
+          const admins = await sql`SELECT COUNT(*)::int AS count FROM portal_users WHERE role = 'admin'`;
+          if ((admins[0]?.count ?? 0) <= 1) {
+            return res.status(400).json({ error: 'Não é possível remover o perfil admin do último administrador.' });
+          }
+        }
+
+        const updated = await sql`
+          UPDATE portal_users
+          SET role = ${role}, updated_at = NOW()
+          WHERE id = ${id}
+          RETURNING id, email, name, role, created_at`;
+
+        await logSecurity(req, res, `Perfil alterado: ${target.email} (${target.role} -> ${role})`);
+        return res.json(updated[0]);
       }
 
       case 'DELETE': {
@@ -93,7 +126,7 @@ export async function handleUsers(req, res) {
       }
 
       default:
-        res.setHeader('Allow', ['GET', 'POST', 'DELETE']);
+        res.setHeader('Allow', ['GET', 'POST', 'PUT', 'DELETE']);
         return res.status(405).json({ error: `Método ${method} não permitido` });
     }
   } catch (e) {
