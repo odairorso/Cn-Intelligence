@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { sql } from '../_db.js';
 import { handleError } from '../_utils.js';
 
@@ -35,8 +35,8 @@ async function buildFinancialSnapshot(uid, isAdmin, question) {
     overdueList,
     next7Days,
     topSuppliers,
-    topContas,
-    centrosResumo,
+    contasAtivas,
+    centrosAtivos,
     banksResumo,
     recorrenciasResumo,
   ] = await Promise.all([
@@ -102,28 +102,10 @@ async function buildFinancialSnapshot(uid, isAdmin, question) {
       LIMIT 10
     `, []),
     safeQuery(sql`
-      SELECT c.codigo, c.nome, c.tipo, SUM(t.valor + COALESCE(t.juros, 0))::numeric AS total
-      FROM transactions t
-      JOIN contas_contabeis c ON c.id = t.conta_contabil_id
-      WHERE ${isAdmin ? sql`(t.uid = ${uid} OR t.uid IS NULL)` : sql`t.uid = ${uid}`}
-        AND t.deleted_at IS NULL
-        AND t.vencimento >= ${yearStart} AND t.vencimento <= ${yearEnd}
-      GROUP BY c.codigo, c.nome, c.tipo
-      ORDER BY total DESC
-      LIMIT 12
+      SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE ativo = true ORDER BY tipo, codigo ASC
     `, []),
     safeQuery(sql`
-      SELECT cc.codigo, cc.nome,
-        COALESCE(SUM(CASE WHEN t.tipo = 'RECEITA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS receitas,
-        COALESCE(SUM(CASE WHEN t.tipo = 'DESPESA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS despesas
-      FROM transactions t
-      JOIN centros_custo cc ON cc.id = t.centro_custo_id
-      WHERE ${isAdmin ? sql`(t.uid = ${uid} OR t.uid IS NULL)` : sql`t.uid = ${uid}`}
-        AND t.deleted_at IS NULL
-        AND t.vencimento >= ${yearStart} AND t.vencimento <= ${yearEnd}
-      GROUP BY cc.codigo, cc.nome
-      ORDER BY despesas DESC
-      LIMIT 10
+      SELECT id, codigo, nome FROM centros_custo WHERE ativo = true ORDER BY codigo ASC
     `, []),
     safeQuery(sql`
       SELECT nome, saldo::numeric AS saldo_inicial, limite::numeric AS limite
@@ -138,12 +120,11 @@ async function buildFinancialSnapshot(uid, isAdmin, question) {
     `, [{ qtd: 0, total_mensal: 0 }]),
   ]);
 
-  // Busca específica se o usuário citou algum termo/fornecedor (palavras >= 4 letras)
   const stopwords = new Set([
     'qual', 'quais', 'quanto', 'gastamos', 'gasto', 'gastos', 'mes', 'ano', 'hoje', 'agora',
     'sobre', 'como', 'esta', 'estao', 'vencido', 'vencidos', 'pagar', 'receber', 'resumo',
-    'conta', 'contas', 'banco', 'bancos', 'saldo', 'fluxo', 'caixa', 'dias', 'proximos',
-    'maior', 'maiores', 'mais', 'pode', 'fazer', 'criar', 'tabela', 'tabelas', 'voce'
+    'conta', 'contas', 'contabil', 'banco', 'bancos', 'saldo', 'fluxo', 'caixa', 'dias',
+    'proximos', 'maior', 'maiores', 'mais', 'pode', 'fazer', 'criar', 'tabela', 'tabelas', 'voce'
   ]);
   const tokens = String(question || '')
     .toLowerCase()
@@ -175,15 +156,120 @@ async function buildFinancialSnapshot(uid, isAdmin, question) {
     topVencidos: overdueList,
     proximos7Dias: next7Days,
     topFornecedoresAno: topSuppliers,
-    topContasContabeisAno: topContas,
-    centrosCustoAno: centrosResumo,
+    contasContabeisAtivas: contasAtivas,
+    centrosCustoAtivos: centrosAtivos,
     bancosAtivos: banksResumo,
     recorrenciasAtivas: recorrenciasResumo[0] || { qtd: 0, total_mensal: 0 },
     buscaEspecifica: specificMatches,
   };
 }
 
-function buildFallbackAnswer(snapshot) {
+// ── Ferramentas Reais do Agente (Function Calling) ──────────────────────────
+const AGENT_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: 'criar_conta_contabil',
+        description: 'Cria uma nova conta contábil no Plano de Contas (3.xx para DESPESA, 4.xx para RECEITA). Exige perfil admin.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            codigo: { type: Type.STRING, description: 'Código da conta (ex: 3.28 para DESPESA ou 4.10 para RECEITA)' },
+            nome: { type: Type.STRING, description: 'Nome da conta contábil (ex: Uniformes Escolares)' },
+            tipo: { type: Type.STRING, description: 'Tipo da conta: DESPESA ou RECEITA' },
+          },
+          required: ['codigo', 'nome', 'tipo'],
+        },
+      },
+      {
+        name: 'criar_centro_custo',
+        description: 'Cria um novo Centro de Custo / Unidade no sistema (ex: CC07 - Esportes). Exige perfil admin.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            codigo: { type: Type.STRING, description: 'Código curto (ex: CC07)' },
+            nome: { type: Type.STRING, description: 'Nome do centro de custo ou unidade' },
+          },
+          required: ['codigo', 'nome'],
+        },
+      },
+      {
+        name: 'criar_recorrencia',
+        description: 'Cadastra um novo modelo de lançamento recorrente mensal (ex: Aluguel, Internet, Energia).',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            fornecedor: { type: Type.STRING, description: 'Nome do fornecedor ou origem' },
+            descricao: { type: Type.STRING, description: 'Descrição do lançamento recorrente' },
+            valor: { type: Type.NUMBER, description: 'Valor mensal em reais (número positivo)' },
+            dia_vencimento: { type: Type.INTEGER, description: 'Dia do vencimento (1 a 31)' },
+            tipo: { type: Type.STRING, description: 'DESPESA ou RECEITA' },
+            empresa: { type: Type.STRING, description: 'Empresa (padrão CN)' },
+          },
+          required: ['fornecedor', 'descricao', 'valor', 'dia_vencimento', 'tipo'],
+        },
+      },
+    ],
+  },
+];
+
+async function executeAgentTool(call, uid, role) {
+  const { name, args = {} } = call;
+  const isAdmin = role === 'admin';
+  const canWrite = role !== 'consulta';
+
+  if (name === 'criar_conta_contabil') {
+    if (!isAdmin) return { ok: false, error: 'Apenas administradores podem criar contas contábeis.' };
+    const codigo = String(args.codigo || '').trim();
+    const nome = String(args.nome || '').trim();
+    const tipo = String(args.tipo || '').toUpperCase() === 'RECEITA' ? 'RECEITA' : 'DESPESA';
+    if (!codigo || !nome) return { ok: false, error: 'Código e nome são obrigatórios.' };
+
+    const rows = await sql`
+      INSERT INTO contas_contabeis (codigo, nome, tipo, ativo)
+      VALUES (${codigo}, ${nome}, ${tipo}, true)
+      ON CONFLICT (codigo) DO UPDATE SET nome = EXCLUDED.nome, tipo = EXCLUDED.tipo, ativo = true
+      RETURNING id, codigo, nome, tipo`;
+    return { ok: true, conta: rows[0] };
+  }
+
+  if (name === 'criar_centro_custo') {
+    if (!isAdmin) return { ok: false, error: 'Apenas administradores podem criar centros de custo.' };
+    const codigo = String(args.codigo || '').trim().toUpperCase();
+    const nome = String(args.nome || '').trim();
+    if (!codigo || !nome) return { ok: false, error: 'Código e nome são obrigatórios.' };
+
+    const rows = await sql`
+      INSERT INTO centros_custo (codigo, nome, ativo)
+      VALUES (${codigo}, ${nome}, true)
+      ON CONFLICT (codigo) DO UPDATE SET nome = EXCLUDED.nome, ativo = true
+      RETURNING id, codigo, nome`;
+    return { ok: true, centro_custo: rows[0] };
+  }
+
+  if (name === 'criar_recorrencia') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode cadastrar recorrências.' };
+    const fornecedor = String(args.fornecedor || '').trim();
+    const descricao = String(args.descricao || '').trim();
+    const valor = Number(args.valor || 0);
+    const dia = Math.min(31, Math.max(1, Number(args.dia_vencimento) || 10));
+    const tipo = String(args.tipo || '').toUpperCase() === 'RECEITA' ? 'RECEITA' : 'DESPESA';
+    const empresa = String(args.empresa || 'CN').trim() || 'CN';
+    if (!fornecedor || !descricao || !Number.isFinite(valor) || valor <= 0) {
+      return { ok: false, error: 'Fornecedor, descrição e valor positivo são obrigatórios.' };
+    }
+
+    const rows = await sql`
+      INSERT INTO recorrencias (uid, fornecedor, descricao, empresa, tipo, valor, dia_vencimento, frequencia, ativo)
+      VALUES (${uid}, ${fornecedor}, ${descricao}, ${empresa}, ${tipo}, ROUND(${valor}::numeric, 2), ${dia}, 'MENSAL', true)
+      RETURNING id, fornecedor, descricao, valor, dia_vencimento, tipo, empresa`;
+    return { ok: true, recorrencia: rows[0] };
+  }
+
+  return { ok: false, error: `Ferramenta desconhecida: ${name}` };
+}
+
+function buildFallbackAnswer(snapshot, reason) {
   const m = snapshot.mesAtual || {};
   const v = snapshot.vencidosResumo || {};
   const rec = Number(m.receitas || 0);
@@ -201,6 +287,8 @@ function buildFallbackAnswer(snapshot) {
     `| Vencidos a Pagar (${v.qtd || 0}) | ${fmtBRL(v.total_pagar_vencido)} |`,
     `| Próximos 7 dias | ${snapshot.proximos7Dias.length} título(s) |`,
     `| Recorrências ativas | ${snapshot.recorrenciasAtivas?.qtd || 0} (${fmtBRL(snapshot.recorrenciasAtivas?.total_mensal)}/mês) |`,
+    '',
+    `_(IA temporariamente indisponível: ${reason})_`,
   ].join('\n');
 }
 
@@ -209,7 +297,8 @@ export async function handleAiAssistant(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const uid = req.authUid;
-  const isAdmin = req.authRole === 'admin';
+  const role = req.authRole || 'user';
+  const isAdmin = role === 'admin';
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
 
   try {
@@ -224,7 +313,7 @@ export async function handleAiAssistant(req, res) {
 
     if (!apiKey) {
       return res.json({
-        answer: buildFallbackAnswer(snapshot),
+        answer: buildFallbackAnswer(snapshot, 'GEMINI_API_KEY ausente no servidor'),
         model: 'local-sql-fallback',
         snapshotMeta: { referencia: snapshot.referencia, vencidos: snapshot.vencidosResumo?.qtd || 0 },
       });
@@ -239,13 +328,14 @@ export async function handleAiAssistant(req, res) {
       : '';
 
     const systemInstruction = [
-      'Você é o Assistente Financeiro IA do sistema CN Financeiro (Grupo CN).',
-      'Responda SEMPRE em português do Brasil, de forma executiva, clara, objetiva e acionável.',
+      'Você é o Assistente Financeiro IA (Agente CN) do sistema CN Financeiro (Grupo CN).',
+      'Responda SEMPRE em português do Brasil, de forma executiva, direta, clara e objetiva.',
+      `Perfil do usuário atual: ${role} (${isAdmin ? 'pode criar contas contábeis, centros de custo e recorrências usando suas ferramentas' : role === 'consulta' ? 'somente leitura' : 'pode criar recorrências'}).`,
       'Regras rígidas:',
-      '1. Use EXCLUSIVAMENTE os números reais fornecidos no JSON de dados do banco abaixo. Nunca invente valores.',
-      '2. Formate valores monetários no padrão brasileiro (R$ 1.234,56).',
-      '3. Sempre que o usuário pedir tabela, comparativo, ranking ou lista de contas/fornecedores, responda usando uma tabela Markdown limpa (| Coluna 1 | Coluna 2 |) — a interface renderiza tabelas automaticamente com opção de exportar para Excel (CSV).',
-      '4. Você tem acesso somente leitura aos dados financeiros (não altera nem apaga registros do banco). Se pedirem para criar/alterar tabelas do banco de dados, explique que você gera tabelas de relatório/Excel aqui no chat, enquanto alterações de estrutura no banco devem ser feitas pelo administrador.',
+      '1. Use EXCLUSIVAMENTE os números reais do JSON de dados do banco. Nunca invente valores.',
+      '2. Formate valores em reais no padrão brasileiro (R$ 1.234,56).',
+      '3. Sempre que o usuário pedir tabela, lista, comparativo ou ranking, responda com tabela Markdown (| Col1 | Col2 |) — a interface renderiza a tabela com botão de baixar Excel/CSV.',
+      '4. Você TEM ferramentas reais para criar Conta Contábil (criar_conta_contabil), Centro de Custo (criar_centro_custo) e Lançamento Recorrente (criar_recorrencia). Quando o usuário pedir explicitamente para criar algum desses, CHAME a ferramenta correspondente (usando um código livre baseado nas listas do snapshot). Se ele apenas perguntar se você pode fazer, explique o que você faz e peça os detalhes (ex: nome e se é despesa ou receita).',
     ].join('\n');
 
     const prompt = [
@@ -255,34 +345,72 @@ export async function handleAiAssistant(req, res) {
       `\nPERGUNTA DO USUÁRIO:\n${cleanQuestion}`,
     ].join('\n');
 
-    const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+    const models = [...new Set([
+      process.env.GEMINI_MODEL,
+      'gemini-2.5-flash',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash',
+      'gemini-2.0-flash',
+    ].filter(Boolean))];
+
     let answer = '';
     let usedModel = '';
+    let lastErrorMsg = 'nenhum modelo respondeu';
 
     for (const modelName of models) {
       try {
+        const config = {
+          systemInstruction,
+          temperature: 0.2,
+          tools: AGENT_TOOLS,
+        };
+        if (/^gemini-2\.5-(flash|flash-lite)$/.test(modelName)) {
+          config.thinkingConfig = { thinkingBudget: 0 };
+        }
+
         const resp = await ai.models.generateContent({
           model: modelName,
           contents: prompt,
-          config: {
-            systemInstruction,
-            temperature: 0.2,
-            thinkingConfig: { thinkingBudget: 0 },
-            httpOptions: { timeout: 15000 },
-          },
+          config,
         });
+
+        // Verifica se o agente decidiu executar uma ou mais ferramentas
+        const fnCalls = resp?.functionCalls || [];
+        if (fnCalls.length > 0) {
+          const toolResults = [];
+          for (const fc of fnCalls) {
+            const out = await executeAgentTool(fc, uid, role);
+            toolResults.push({ tool: fc.name, args: fc.args, result: out });
+          }
+
+          // Segunda passagem curta para o modelo formular a resposta final amigável com o resultado real
+          const followUp = await ai.models.generateContent({
+            model: modelName,
+            contents: `${prompt}\n\nRESULTADO DAS FERRAMENTAS EXECUTADAS:\n${JSON.stringify(toolResults)}\n\nConfirme de forma clara e objetiva ao usuário o que foi executado (ou o motivo se falhou).`,
+            config: {
+              systemInstruction,
+              temperature: 0.2,
+              ...(config.thinkingConfig ? { thinkingConfig: config.thinkingConfig } : {}),
+            },
+          });
+          answer = String(followUp?.text || '').trim() || `Ação executada: ${JSON.stringify(toolResults)}`;
+          usedModel = `${modelName} (tool)`;
+          break;
+        }
+
         answer = String(resp?.text || '').trim();
         if (answer) {
           usedModel = modelName;
           break;
         }
       } catch (err) {
+        lastErrorMsg = `${modelName}: ${err?.message || String(err)}`.slice(0, 140);
         console.warn(`[ai-assistant] Modelo ${modelName} falhou:`, err?.message || err);
       }
     }
 
     if (!answer) {
-      answer = buildFallbackAnswer(snapshot);
+      answer = buildFallbackAnswer(snapshot, lastErrorMsg);
       usedModel = 'local-sql-fallback';
     }
 
