@@ -1,3 +1,4 @@
+import { sql } from '../_db.js';
 import { safeEqual, handleError } from '../_utils.js';
 import { askCnFinancialAgent } from './aiAssistant.js';
 
@@ -26,7 +27,6 @@ async function sendTelegramMessage(botToken, chatId, text) {
     }),
   });
   if (!resp.ok) {
-    // Fallback para texto puro caso alguma formatação não seja aceita pelo Telegram
     const plain = String(text || '').replace(/\*\*/g, '').slice(0, 4000);
     await fetch(url, {
       method: 'POST',
@@ -52,6 +52,35 @@ async function sendTelegramDocument(botToken, chatId, filename, buffer, caption)
   if (!resp.ok) {
     const body = await resp.text().catch(() => '');
     console.error('[telegram] Erro ao enviar PDF:', resp.status, body.slice(0, 200));
+  }
+}
+
+async function loadRecentHistory(chatId) {
+  try {
+    const rows = await sql`
+      SELECT role, content
+      FROM telegram_messages
+      WHERE chat_id = ${chatId}
+        AND created_at >= NOW() - INTERVAL '30 minutes'
+      ORDER BY created_at DESC
+      LIMIT 6
+    `;
+    return rows.reverse().map((r) => ({ role: r.role, text: r.content }));
+  } catch {
+    return [];
+  }
+}
+
+async function saveMessagePair(chatId, userText, assistantText) {
+  try {
+    await sql`
+      INSERT INTO telegram_messages (chat_id, role, content)
+      VALUES
+        (${chatId}, 'user', ${String(userText || '').slice(0, 1000)}),
+        (${chatId}, 'assistant', ${String(assistantText || '').slice(0, 2000)})
+    `;
+  } catch (e) {
+    console.warn('[telegram] Falha ao salvar histórico:', e?.message || e);
   }
 }
 
@@ -103,33 +132,44 @@ export async function handleTelegramWebhook(req, res) {
       return res.status(200).json({ ok: true, blocked: true });
     }
 
+    if (text === '/limpar') {
+      try {
+        await sql`DELETE FROM telegram_messages WHERE chat_id = ${chatId}`;
+      } catch { /* ignore */ }
+      await sendTelegramMessage(botToken, chatId, 'Memória da conversa limpa! Pode começar uma nova consulta.');
+      return res.status(200).json({ ok: true });
+    }
+
     if (text === '/start' || text === '/ajuda') {
       await sendTelegramMessage(
         botToken,
         chatId,
         [
-          'Olá! Sou o Agente CN Financeiro conectado ao seu banco em tempo real.',
+          'Olá! Sou o Agente CN Financeiro conectado ao seu banco em tempo real (com memória de conversa).',
           '',
-          'Exemplos do que você pode perguntar da rua:',
-          '• "Qual o último lançamento da Hapvida?"',
-          '• "Já paguei a Energisa esse mês?"',
+          'Exemplos do que você pode pedir:',
+          '• "Qual o valor da folha em dezembro de 2026?"',
+          '• "Agora manda isso em PDF"',
+          '• "Quais foram os pagamentos da Hapvida esse ano?"',
           '• "O que vence nos próximos 7 dias?"',
-          '• "Quanto temos vencido hoje?"',
-          '• "Resumo do mês atual"',
+          '• "/limpar" para zerar o histórico da conversa',
         ].join('\n')
       );
       return res.status(200).json({ ok: true });
     }
 
     const uid = process.env.APP_UID || 'odair';
+    const history = await loadRecentHistory(chatId);
+
     const result = await askCnFinancialAgent({
       uid,
       role: 'admin',
       question: text,
-      history: [],
+      history,
       channel: 'telegram',
     });
 
+    await saveMessagePair(chatId, text, result.answer);
     await sendTelegramMessage(botToken, chatId, result.answer);
     if (result.pdf?.buffer) {
       await sendTelegramDocument(
