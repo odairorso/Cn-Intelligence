@@ -23,6 +23,7 @@ import { GlobalSearch } from './components/GlobalSearch';
 import { AuthGuard } from './components/AuthGuard';
 import { RecorrenciasPanel } from './components/RecorrenciasPanel';
 import { AuditLogsPanel } from './components/AuditLogsPanel';
+import { AiAssistantWidget } from './components/AiAssistantWidget';
 import {
   normalizeBoletoNumber,
   extractLocalBoletoNumber,
@@ -2741,6 +2742,9 @@ export default function App() {
           </p>
         </div>
       </footer>
+
+      {/* Assistente Financeiro IA CN */}
+      {isAuthorized && <AiAssistantWidget />}
 
       {/* Notification Toast */}
       <AnimatePresence>

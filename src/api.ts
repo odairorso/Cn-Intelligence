@@ -646,6 +646,21 @@ export const api = {
     return res.json();
   },
 
+  // ─── Assistente Financeiro IA ──────────────────────────────────────────────
+  async askAiAssistant(
+    question: string,
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>
+  ): Promise<{ answer: string; model: string; snapshotMeta?: { referencia: string; vencidos: number } }> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=ai-assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, history }),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Erro ao consultar Assistente IA');
+    return res.json();
+  },
+
   // ─── Utilities ─────────────────────────────────────────────────────────────
   async setupTables(): Promise<void> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');

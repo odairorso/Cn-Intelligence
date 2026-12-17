@@ -334,8 +334,8 @@ export default async function handler(req, res) {
     }
 
     // RBAC: perfil "consulta" tem acesso somente leitura (bloqueia qualquer mutação)
-    const isReadOnlyLogout = route === 'auth-logout' || route === 'logout';
-    if (req.authRole === 'consulta' && !isReadOnlyLogout && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const isReadOnlyAllowedPost = route === 'auth-logout' || route === 'logout' || route === 'ai-assistant';
+    if (req.authRole === 'consulta' && !isReadOnlyAllowedPost && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       return res.status(403).json({ error: 'Perfil Consulta possui acesso somente leitura.' });
     }
   } else {
@@ -390,6 +390,7 @@ export default async function handler(req, res) {
         case 'recorrencias': { const m = await import('./_handlers/recorrencias.js'); return m.handleRecorrencias(req, res); }
         case 'recorrencias-gerar': { const m = await import('./_handlers/recorrencias.js'); return m.handleGerarRecorrencias(req, res); }
         case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
+        case 'ai-assistant': { const m = await import('./_handlers/aiAssistant.js'); return m.handleAiAssistant(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
         case 'save-boleto-pattern': { const m = await import('./_handlers/boleto.js'); return m.handleSaveBoletoPattern(req, res); }
         case 'boleto-patterns': { const m = await import('./_handlers/boleto.js'); return id ? m.handleDeleteBoletoPattern(req, res) : m.handleBoletoPatterns(req, res); }
