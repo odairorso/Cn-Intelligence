@@ -8,6 +8,7 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   model?: string;
+  pdfAttachment?: { filename: string; base64: string };
 }
 
 const QUICK_PROMPTS = [
@@ -86,6 +87,19 @@ function downloadTableCsv(headers: string[], rows: string[][]) {
   URL.revokeObjectURL(url);
 }
 
+function downloadPdfBase64(filename: string, base64: string) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export const AiAssistantWidget: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -125,6 +139,7 @@ export const AiAssistantWidget: React.FC = () => {
           role: 'assistant',
           text: res.answer,
           model: res.model,
+          pdfAttachment: res.pdfAttachment,
         },
       ]);
     } catch (err: any) {
@@ -261,6 +276,15 @@ export const AiAssistantWidget: React.FC = () => {
                         </button>
                       </div>
                     )
+                  )}
+                  {m.pdfAttachment && (
+                    <button
+                      type="button"
+                      onClick={() => downloadPdfBase64(m.pdfAttachment!.filename, m.pdfAttachment!.base64)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/15 text-primary border border-primary/30 text-[11px] font-bold hover:bg-primary/25 transition"
+                    >
+                      <Download size={12} /> Baixar Relatório PDF ({m.pdfAttachment.filename})
+                    </button>
                   )}
                   {m.model && (
                     <div className="text-[9px] text-slate-400 font-mono">

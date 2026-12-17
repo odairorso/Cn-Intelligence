@@ -650,7 +650,12 @@ export const api = {
   async askAiAssistant(
     question: string,
     history?: Array<{ role: 'user' | 'assistant'; text: string }>
-  ): Promise<{ answer: string; model: string; snapshotMeta?: { referencia: string; vencidos: number } }> {
+  ): Promise<{
+    answer: string;
+    model: string;
+    snapshotMeta?: { referencia: string; vencidos: number };
+    pdfAttachment?: { filename: string; base64: string };
+  }> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const res = await fetchWithSecurity(`${API_BASE}?route=ai-assistant`, {
       method: 'POST',

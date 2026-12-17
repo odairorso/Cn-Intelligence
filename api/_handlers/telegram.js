@@ -40,6 +40,21 @@ async function sendTelegramMessage(botToken, chatId, text) {
   }
 }
 
+async function sendTelegramDocument(botToken, chatId, filename, buffer, caption) {
+  const url = `https://api.telegram.org/bot${botToken}/sendDocument`;
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  if (caption) form.append('caption', String(caption).slice(0, 900));
+  const blob = new Blob([buffer], { type: 'application/pdf' });
+  form.append('document', blob, filename);
+
+  const resp = await fetch(url, { method: 'POST', body: form });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    console.error('[telegram] Erro ao enviar PDF:', resp.status, body.slice(0, 200));
+  }
+}
+
 // POST /api?route=telegram-webhook
 export async function handleTelegramWebhook(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -116,6 +131,15 @@ export async function handleTelegramWebhook(req, res) {
     });
 
     await sendTelegramMessage(botToken, chatId, result.answer);
+    if (result.pdf?.buffer) {
+      await sendTelegramDocument(
+        botToken,
+        chatId,
+        result.pdf.filename,
+        result.pdf.buffer,
+        `📄 ${result.pdf.filename}`
+      );
+    }
     return res.status(200).json({ ok: true });
   } catch (e) {
     return handleError(res, e, 'telegram.js handleTelegramWebhook');
