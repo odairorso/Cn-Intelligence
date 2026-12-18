@@ -239,6 +239,7 @@ export default function App() {
 
   const [showNewTxModal, setShowNewTxModal] = useState(false);
   const [newTxInitialTipo, setNewTxInitialTipo] = useState<'DESPESA' | 'RECEITA'>('DESPESA');
+  const [newTxInitialFornecedor, setNewTxInitialFornecedor] = useState<string>('');
   const [showNewSupplierModal, setShowNewSupplierModal] = useState(false);
   const [showNewBankModal, setShowNewBankModal] = useState(false);
   const [editingBank, setEditingBank] = useState<Bank | null>(null);
@@ -1999,7 +2000,29 @@ export default function App() {
                 onMarkAsPaid={handleMarkAsPaidClick}
                 onMarkAsPaidBatch={handleMarkAsPaidBatchClick}
                 deleteTransaction={deleteTransaction}
-                setShowNewTxModal={setShowNewTxModal}
+                setShowNewTxModal={(show) => {
+                  if (!show) setNewTxInitialFornecedor('');
+                  setShowNewTxModal(show);
+                }}
+                onQuickCreateSupplier={async (nome) => {
+                  const clean = nome.trim();
+                  if (!clean) return;
+                  const exists = safeSuppliers.some(
+                    (s) => normalizeSupplierName(s.nome) === normalizeSupplierName(clean)
+                  );
+                  if (exists) {
+                    showNotification(`Fornecedor "${clean}" já está cadastrado.`, 'info');
+                    return;
+                  }
+                  await api.createSupplier({ uid: apiAuth.getUid() || 'guest', nome: clean });
+                  await fetchSuppliers(true);
+                  showNotification(`Fornecedor "${clean}" cadastrado com sucesso!`, 'success');
+                }}
+                onOpenNewTxWithSupplier={(nome) => {
+                  setNewTxInitialTipo('DESPESA');
+                  setNewTxInitialFornecedor(nome.trim());
+                  setShowNewTxModal(true);
+                }}
                 setEditingTx={setEditingTx}
                 onLoadMore={(append, year, month, search, status, contaContabilId, empresa) =>
                   fetchTransactions(append, year, month, search, undefined, {
@@ -2796,13 +2819,22 @@ export default function App() {
           contasContabeis={safeContasContabeis}
           centrosCusto={safeCentrosCusto}
           companyOptions={safeCompanyOptions}
-          setShowNewTxModal={setShowNewTxModal}
+          setShowNewTxModal={(show) => {
+            if (!show) setNewTxInitialFornecedor('');
+            setShowNewTxModal(show);
+          }}
+          onSupplierCreated={() => {
+            fetchSuppliers(true);
+            showNotification('Fornecedor cadastrado com sucesso!', 'success');
+          }}
           onSuccess={() => {
+            setNewTxInitialFornecedor('');
             fetchTransactions();
             syncSuppliers();
             showNotification('Lançamento salvo com sucesso!', 'success');
           }}
           initialTipo={newTxInitialTipo}
+          initialFornecedor={newTxInitialFornecedor}
         />
       )}
 

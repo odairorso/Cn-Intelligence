@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import {
-  Search, ChevronLeft, ChevronRight, ChevronDown, Check, Edit, Trash2, Plus, Loader2, RefreshCw, X,
+  Search, ChevronLeft, ChevronRight, ChevronDown, Check, Edit, Trash2, Plus, Loader2, RefreshCw, X, UserPlus,
 } from 'lucide-react';
 import type { Transaction, ContaContabil } from '../types';
 import {
@@ -16,6 +16,8 @@ interface LancamentosTabProps {
   onMarkAsPaidBatch: (txs: Transaction[]) => void;
   deleteTransaction: (id: string) => void;
   setShowNewTxModal: (show: boolean) => void;
+  onQuickCreateSupplier?: (nome: string) => Promise<void>;
+  onOpenNewTxWithSupplier?: (nome: string) => void;
   setEditingTx: (tx: Transaction) => void;
   onLoadMore?: (
     append?: boolean,
@@ -32,9 +34,10 @@ interface LancamentosTabProps {
 
 const LancamentosTab = React.memo(({
   transactions, contasContabeis = [], companyOptions = [],
-  onMarkAsPaid, onMarkAsPaidBatch, deleteTransaction, setShowNewTxModal, setEditingTx,
+  onMarkAsPaid, onMarkAsPaidBatch, deleteTransaction, setShowNewTxModal, onQuickCreateSupplier, onOpenNewTxWithSupplier, setEditingTx,
   onLoadMore, isLoadingMore, hasMoreTransactions
 }: LancamentosTabProps) => {
+  const [creatingQuickSupplier, setCreatingQuickSupplier] = useState(false);
   const [filter, setFilter] = useState(() => {
     try { return sessionStorage.getItem('cn_lancamentos_filter') || ''; } catch { return ''; }
   });
@@ -895,9 +898,43 @@ const LancamentosTab = React.memo(({
             )}
           </button>
         ) : (
-          <div className="text-xs text-on-surface bg-surface-variant/20 px-4 py-2.5 rounded-lg border border-surface-variant/30 flex items-center gap-2 font-medium">
-            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-            Todos os registros deste filtro foram carregados ({filtered.length} no total)
+          <div className="flex flex-col items-center gap-3">
+            <div className="text-xs text-on-surface bg-surface-variant/20 px-4 py-2.5 rounded-lg border border-surface-variant/30 flex items-center gap-2 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
+              Todos os registros deste filtro foram carregados ({filtered.length} no total)
+            </div>
+            {filtered.length === 0 && filter.trim().length >= 2 && (onQuickCreateSupplier || onOpenNewTxWithSupplier) && (
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {onQuickCreateSupplier && (
+                  <button
+                    type="button"
+                    disabled={creatingQuickSupplier}
+                    onClick={async () => {
+                      setCreatingQuickSupplier(true);
+                      try {
+                        await onQuickCreateSupplier(filter.trim());
+                      } finally {
+                        setCreatingQuickSupplier(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-xs font-bold hover:bg-emerald-500/25 transition disabled:opacity-50"
+                  >
+                    {creatingQuickSupplier ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
+                    Cadastrar fornecedor &quot;{filter.trim()}&quot;
+                  </button>
+                )}
+                {onOpenNewTxWithSupplier && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenNewTxWithSupplier(filter.trim())}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary/15 border border-primary/35 text-primary text-xs font-bold hover:bg-primary/25 transition"
+                  >
+                    <Plus size={14} />
+                    Novo lançamento para &quot;{filter.trim()}&quot;
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

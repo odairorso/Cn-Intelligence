@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'motion/react';
-import { Search, ChevronDown } from 'lucide-react';
+import { Search, ChevronDown, UserPlus, Loader2 } from 'lucide-react';
 import { Transaction, Supplier, Bank, TransactionStatus, ContaContabil, CentroCusto } from '../types';
 import { cn, normalizeSupplierName, normalizeCompanyKey, todayInputDate, toInputDate, parseMoneyToNumber, matchesAccountType, stripAccents, findContaByTypeAhead } from '../lib/utils';
 import { DialogA11y } from '../components/ui/DialogA11y';
@@ -14,7 +14,9 @@ interface NewTxModalProps {
   companyOptions: string[];
   setShowNewTxModal: (show: boolean) => void;
   onSuccess: () => void;
+  onSupplierCreated?: () => void;
   initialTipo?: 'DESPESA' | 'RECEITA';
+  initialFornecedor?: string;
 }
 
 function incrementDocumentNumber(base: string, offset: number): string {
@@ -29,9 +31,9 @@ function incrementDocumentNumber(base: string, offset: number): string {
   return base.slice(0, index) + paddedNumStr + base.slice(index + numStr.length);
 }
 
-const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], companyOptions, setShowNewTxModal, onSuccess, initialTipo = 'DESPESA' }: NewTxModalProps) => {
+const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], companyOptions, setShowNewTxModal, onSuccess, onSupplierCreated, initialTipo = 'DESPESA', initialFornecedor = '' }: NewTxModalProps) => {
   const [formData, setFormData] = useState({
-    fornecedor: '',
+    fornecedor: initialFornecedor,
     descricao: '',
     empresa: companyOptions[0] || 'CN',
     vencimento: todayInputDate(),
@@ -51,6 +53,34 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], comp
   const [showContaDropdown, setShowContaDropdown] = useState(false);
   const [searchSupplier, setSearchSupplier] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [creatingSupplier, setCreatingSupplier] = useState(false);
+  const [supplierJustCreated, setSupplierJustCreated] = useState('');
+
+  const exactSupplierExists = useMemo(() => {
+    const q = normalizeSupplierName(searchSupplier || formData.fornecedor);
+    if (!q) return true;
+    return suppliers.some((s) => normalizeSupplierName(s.nome) === q);
+  }, [suppliers, searchSupplier, formData.fornecedor]);
+
+  const handleQuickCreateSupplierInModal = async (rawName: string) => {
+    const nome = String(rawName || '').trim();
+    if (!nome || creatingSupplier) return;
+    setCreatingSupplier(true);
+    try {
+      await api.createSupplier({
+        uid: apiAuth.getUid() || 'guest',
+        nome,
+      });
+      setFormData((prev) => ({ ...prev, fornecedor: nome }));
+      setSearchSupplier('');
+      setSupplierJustCreated(nome);
+      onSupplierCreated?.();
+    } catch (err: any) {
+      alert(err?.message || 'Erro ao cadastrar fornecedor.');
+    } finally {
+      setCreatingSupplier(false);
+    }
+  };
 
   const GLOBAL_CONTA_KEY = 'cn_last_selected_conta_contabil';
 
@@ -246,26 +276,40 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], comp
                     className="absolute z-[110] w-full mt-1 bg-[#161b2a] border border-white/10 rounded-lg shadow-xl max-h-60 overflow-y-auto"
                     onMouseDown={(e) => e.preventDefault()}
                   >
-                    {filteredSuppliers.length > 0 ? (
-                      filteredSuppliers.map(s => (
-                        <div
-                          key={s.id}
-                          className="px-4 py-2 text-sm hover:bg-primary/20 hover:text-primary cursor-pointer text-on-surface select-none"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setFormData(prev => ({ ...prev, fornecedor: s.nome }));
-                            setSearchSupplier('');
-                          }}
-                        >
-                          {s.nome}
-                        </div>
-                      ))
-                    ) : (
-                      <div className="px-4 py-2 text-sm text-on-surface-variant italic">
-                        Nenhum fornecedor encontrado (será criado um novo)
+                    {filteredSuppliers.map(s => (
+                      <div
+                        key={s.id}
+                        className="px-4 py-2 text-sm hover:bg-primary/20 hover:text-primary cursor-pointer text-on-surface select-none"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setFormData(prev => ({ ...prev, fornecedor: s.nome }));
+                          setSearchSupplier('');
+                          setSupplierJustCreated('');
+                        }}
+                      >
+                        {s.nome}
                       </div>
+                    ))}
+                    {!exactSupplierExists && searchSupplier.trim().length >= 2 && (
+                      <button
+                        type="button"
+                        disabled={creatingSupplier}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleQuickCreateSupplierInModal(searchSupplier);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-bold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border-t border-white/10 flex items-center gap-2 transition disabled:opacity-50"
+                      >
+                        {creatingSupplier ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
+                        Cadastrar &quot;{searchSupplier.trim()}&quot; em Fornecedores
+                      </button>
                     )}
                   </div>
+                )}
+                {supplierJustCreated && (
+                  <p className="text-[11px] text-emerald-400 font-semibold mt-1">
+                    ✓ Fornecedor &quot;{supplierJustCreated}&quot; cadastrado!
+                  </p>
                 )}
               </div>
             </div>
