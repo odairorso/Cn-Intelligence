@@ -196,4 +196,42 @@ Data: 31/12/2026
     });
     expect(parsed.somaItens).toBe(2893.42);
   });
+
+  it('lê Relatório Folha Pagamentos do Banco do Brasil (multi-página, 17 itens, R$ 9.358,53)', () => {
+    const bbPdfText = `
+Relatório Folha Pagamentos
+Empresa: Centro Educacional de Itaquirai Ltda
+CNPJ: 04.571.721/0001-02 Agência/Conta: 954-7 / 42617-2
+Nome da Folha: 1/3 Ferias Cei
+Data Pagamento: 16/12/2026 Situação: Processada
+Valor Total: R$ 9.358,53 Tipo: Salário Quantidade de Pagamentos: 17
+1 Adriana Neves Dos Santos de So 005.743.511-16 3933-0 / 19537-5 Pago Salário R$ 1.166,45
+2 Nilson Paulino Kraieski 007.449.039-71 3933-0 / 13664-6 Pago Salário R$ 160,38
+3 Eliane Aparecida Amaro da Silv 007.585.161-00 3933-0 / 9483-8 Pago Salário R$ 439,72
+4 Eliane da Silva Mota 036.975.241-43 3933-0 / 16429-1 Pago Salário R$ 475,74
+5 Ana Paula Silva 041.645.891-24 3933-0 / 22870-2 Pago Salário R$ 612,77
+6 Sara Dos Santos Chagas 041.812.521-08 3933-0 / 13698-0 Pago Salário R$ 681,27
+7 Jaqueline Sotto Dantas Deutner 050.609.461-85 954-7 / 30040-3 Pago Salário R$ 267,31
+8 Ytamara Braga Feliciano 050.734.621-14 3933-0 / 19929-X Pago Salário R$ 181,61
+9 Nayla Vitoria Dos Santos Costa 050.855.241-95 3933-0 / 20440-4 Pago Salário R$ 617,73
+10 Regina Freitas Barbosa 060.572.261-78 3933-0 / 18081-5 Pago Salário R$ 267,31
+11 Michele Fernanda Alonso 064.613.471-00 3933-0 / 25611-0 Pago Salário R$ 270,17
+12 Victoria Thalita de Souza Gabr 066.900.491-08 3933-0 / 20052-2 Pago Salário R$ 1.120,72
+13 Bruna Eduarda Lobo Porto 071.331.081-27 3933-0 / 21915-0 Pago Salário R$ 472,22
+14 Emilly Leonice Rocha da Silva 072.674.471-98 3933-0 / 25027-9 Pago Salário R$ 270,17
+15 Maria Eduarda Pacheco Dos Sant 078.829.361-38 3933-0 / 20431-5 Pago Salário R$ 959,40
+16 Joraci Terezinha de Oliveira B 662.667.771-34 3933-0 / 6623-0 Pago Salário R$ 524,64
+17 Renata Oliveira de Souza 710.471.331-05 3933-0 / 24149-0 Pago Salário R$ 870,92
+`;
+    const parsed = parseFolhaLiquidosText(bbPdfText);
+    expect(parsed.empresaPdf).toBe('CEI');
+    expect(parsed.calculo).toBe('1/3 Ferias Cei');
+    expect(parsed.vencimentoSugerido).toBe('2026-12-16');
+    expect(parsed.statusSugerido).toBe('PAGO');
+    expect(parsed.bancoSugerido).toBe('BB Cei');
+    expect(parsed.itens).toHaveLength(17);
+    expect(parsed.somaItens).toBe(9358.53);
+    expect(parsed.totalInformado).toBe(9358.53);
+    expect(parsed.confereTotal).toBe(true);
+  });
 });

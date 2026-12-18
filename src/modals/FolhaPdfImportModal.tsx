@@ -56,9 +56,15 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
   const [empresa, setEmpresa] = useState<string>(() => sugerirEmpresaFolha(parsed.empresaPdf, companyOptions));
   const [centroCustoId, setCentroCustoId] = useState<string>('');
   const [vencimento, setVencimento] = useState<string>(parsed.vencimentoSugerido || todayInputDate());
-  const [status, setStatus] = useState<TransactionStatus>('PENDENTE');
-  const [banco, setBanco] = useState<string>('');
-  const [pagamento, setPagamento] = useState<string>(todayInputDate());
+  const [status, setStatus] = useState<TransactionStatus>(parsed.statusSugerido || 'PENDENTE');
+  const [banco, setBanco] = useState<string>(() => {
+    if (!parsed.bancoSugerido) return '';
+    const target = parsed.bancoSugerido.toUpperCase();
+    const match = banks.find((b) => b.ativo && b.nome.toUpperCase() === target)
+      || banks.find((b) => b.ativo && b.nome.toUpperCase().includes(target));
+    return match ? match.nome : '';
+  });
+  const [pagamento, setPagamento] = useState<string>(parsed.vencimentoSugerido || todayInputDate());
   const [agruparNoExtrato, setAgruparNoExtrato] = useState<boolean>(true);
   const [descricaoBase, setDescricaoBase] = useState<string>(() => {
     const parts = [parsed.calculo || 'Folha de Pagamento', parsed.competencia ? `Comp. ${parsed.competencia}` : ''].filter(Boolean);

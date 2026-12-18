@@ -17,6 +17,8 @@ export interface FolhaPdfParsed {
   calculo: string;
   competencia: string;
   vencimentoSugerido?: string; // YYYY-MM-DD
+  statusSugerido?: 'PAGO' | 'PENDENTE';
+  bancoSugerido?: string;
   totalInformado: number | null;
   somaItens: number;
   confereTotal: boolean;
@@ -135,6 +137,11 @@ const DOMINIO_LINE_RE =
 const SPREADSHEET_PDF_LINE_RE =
   /^(?:(\d{1,4}|#+)\s+)?([A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ\s'.\-]{3,}?)\s+(?:(?:BB|BRADESCO|SICREDI|ITAU|ITAÚ|CAIXA|CEF|SANTANDER|SICOOB|NUBANK|INTER|PIX|C6|BTG|BANCO\s+DO\s+BRASIL)\s+)?(?:(\d{3}\.?\d{3}\.?\d{3}-?\d{2})\s+)?(?:[0-9]{3,5}-?[0-9Xx]?\s+)?(?:[0-9.]{3,12}-?[0-9Xx]\s+)?R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})(?:\s+([A-ZÀ-Ÿa-zà-ÿ0-9\s.\-/]{2,40}))?$/i;
 
+// Padrão 3 (Relatório Folha Pagamentos — Banco do Brasil):
+// 1 Adriana Neves Dos Santos de So 005.743.511-16 3933-0 / 19537-5 Pago Salário R$ 1.166,45
+const BB_FOLHA_LINE_RE =
+  /^(\d{1,4})\s+([A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ\s'.\-]{3,}?)\s+(\d{3}\.\d{3}\.\d{3}-\d{2})\s+[0-9Xx.\-]+\s*\/\s*[0-9Xx.\-]+\s+(?:Pago|Pendente|Agendado|Processad\w+|Efetivad\w+|Devolvid\w+|Creditad\w+)\s+.*R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})$/i;
+
 const BANK_STOPWORDS = new Set(['BB', 'PIX', 'CEF', 'SICREDI', 'BRADESCO', 'ITAU', 'CAIXA', 'SANTANDER', 'SICOOB']);
 
 function cleanNameFromBankSuffix(rawName: string): string {
@@ -158,6 +165,8 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
   let calculo = '';
   let competencia = '';
   let vencimentoSugerido: string | undefined;
+  let statusSugerido: 'PAGO' | 'PENDENTE' | undefined;
+  let bancoSugerido: string | undefined;
   let totalInformado: number | null = null;
   const itens: FolhaPdfItem[] = [];
   let inSpreadsheetTable = false;
@@ -177,6 +186,41 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
 
     const mComp = line.match(/^Compet[êe]ncia:\s*(\d{2}\/\d{4})/i);
     if (mComp) competencia = mComp[1].trim();
+
+    // Metadados estilo Banco do Brasil ("Nome da Folha: 1/3 Ferias Cei", "Data Pagamento: 16/12/2026", "Valor Total: R$ 9.358,53")
+    const mBbNome = line.match(/Nome\s+da\s+Folha:\s*(.+)$/i);
+    if (mBbNome && mBbNome[1].trim()) {
+      calculo = mBbNome[1].trim();
+      const normFolha = stripAccents(calculo).toUpperCase();
+      if (/\bCEI\b/.test(normFolha)) {
+        empresaPdf = 'CEI';
+        bancoSugerido = 'BB Cei';
+      } else if (normFolha.includes('FACEMS')) {
+        empresaPdf = 'FACEMS';
+        bancoSugerido = 'BB FACEMS';
+      } else if (normFolha.includes('UNOPAR')) {
+        empresaPdf = 'UNOPAR';
+        bancoSugerido = 'BB UNOPAR';
+      } else if (/\bCEN\b/.test(normFolha)) {
+        bancoSugerido = 'BB Cen';
+      }
+    }
+    if (/Situa[çc][ãa]o:\s*(?:Processada|Efetivada|Paga)/i.test(line)) {
+      statusSugerido = 'PAGO';
+    }
+    const mBbData = line.match(/Data\s+Pagamento:\s*(\d{2}\/\d{2}\/\d{4})/i);
+    if (mBbData) {
+      const iso = parseBrDateToIso(mBbData[1]);
+      if (iso) {
+        vencimentoSugerido = iso;
+        if (!competencia) competencia = `${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+      }
+    }
+    const mBbTotal = line.match(/Valor\s+Total:\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i);
+    if (mBbTotal) {
+      const parsedTot = parseBrMoney(mBbTotal[1]);
+      if (Number.isFinite(parsedTot)) totalInformado = parsedTot;
+    }
 
     // Metadados estilo título de planilha (ex: "FACEMS 2ª PARCELA 13º SALÁRIO PAGAR ATÉ 18/12/2026")
     if (itens.length === 0 && !/^RELA[ÇC][ÃA]O\s+GERAL\s+DOS\s+L[ÍI]QUIDOS/i.test(line)) {
@@ -226,7 +270,20 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
       }
     }
 
-    // 2. Tenta formato Planilha em PDF (com R$)
+    // 2. Tenta formato Banco do Brasil (Relatório Folha Pagamentos)
+    const mBb = line.match(BB_FOLHA_LINE_RE);
+    if (mBb) {
+      const codigo = mBb[1].trim();
+      const nome = cleanNameFromBankSuffix(mBb[2]);
+      const cpf = mBb[3].trim();
+      const valor = parseBrMoney(mBb[4]);
+      if (nome.length >= 3 && Number.isFinite(valor) && valor > 0) {
+        itens.push({ codigo, nome, cpf, valor });
+        continue;
+      }
+    }
+
+    // 3. Tenta formato Planilha em PDF (com R$)
     const mPlan = line.match(SPREADSHEET_PDF_LINE_RE);
     if (mPlan) {
       const rawCod = (mPlan[1] || '').replace(/#+/, '').trim();
@@ -259,6 +316,8 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
     calculo,
     competencia,
     vencimentoSugerido,
+    statusSugerido,
+    bancoSugerido,
     totalInformado,
     somaItens,
     confereTotal,
@@ -403,6 +462,8 @@ export function parseFolhaSpreadsheetMatrix(matrix: unknown[][]): FolhaPdfParsed
   let calculo = '';
   let competencia = '';
   let vencimentoSugerido: string | undefined;
+  let statusSugerido: 'PAGO' | 'PENDENTE' | undefined;
+  let bancoSugerido: string | undefined;
   let totalInformado: number | null = null;
   const itens: FolhaPdfItem[] = [];
 
@@ -541,6 +602,8 @@ export function parseFolhaSpreadsheetMatrix(matrix: unknown[][]): FolhaPdfParsed
     calculo,
     competencia,
     vencimentoSugerido,
+    statusSugerido,
+    bancoSugerido,
     totalInformado,
     somaItens,
     confereTotal,

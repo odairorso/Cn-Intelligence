@@ -923,7 +923,7 @@ export default function App() {
           const lines1 = reconstructPdfLinesFromItems(content1.items as any[]);
           let localParsed = parseFolhaLiquidosText(lines1.join('\n'));
 
-          if (doc.numPages > 1 && !(localParsed.itens.length > 0 && localParsed.totalInformado !== null)) {
+          if (doc.numPages > 1 && !(localParsed.itens.length > 0 && localParsed.totalInformado !== null && localParsed.confereTotal)) {
             const allLines = [...lines1];
             const maxPages = Math.min(doc.numPages, 10);
             for (let p = 2; p <= maxPages; p++) {
