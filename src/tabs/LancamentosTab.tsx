@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import {
-  Search, ChevronLeft, ChevronRight, Check, Edit, Trash2, Plus, Loader2, RefreshCw, X,
+  Search, ChevronLeft, ChevronRight, ChevronDown, Check, Edit, Trash2, Plus, Loader2, RefreshCw, X,
 } from 'lucide-react';
 import type { Transaction, ContaContabil } from '../types';
 import {
@@ -53,9 +53,58 @@ const LancamentosTab = React.memo(({
   const [contaFilter, setContaFilter] = useState(() => {
     try { return sessionStorage.getItem('cn_lancamentos_contaFilter') || 'TODOS'; } catch { return 'TODOS'; }
   });
+  const [contaDropdownOpen, setContaDropdownOpen] = useState(false);
+  const [contaSearch, setContaSearch] = useState('');
+  const contaDropdownRef = useRef<HTMLDivElement>(null);
+  const contaSearchInputRef = useRef<HTMLInputElement>(null);
   const [empresaFilter, setEmpresaFilter] = useState(() => {
     try { return sessionStorage.getItem('cn_lancamentos_empresaFilter') || 'TODOS'; } catch { return 'TODOS'; }
   });
+
+  useEffect(() => {
+    if (!contaDropdownOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (contaDropdownRef.current && !contaDropdownRef.current.contains(e.target as Node)) {
+        setContaDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContaDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    setTimeout(() => contaSearchInputRef.current?.focus(), 0);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [contaDropdownOpen]);
+
+  const activeContas = useMemo(
+    () => contasContabeis.filter((c) => c.ativo !== false),
+    [contasContabeis]
+  );
+
+  const selectedContaObj = useMemo(
+    () => (contaFilter === 'TODOS' ? null : activeContas.find((c) => String(c.id) === String(contaFilter)) || null),
+    [activeContas, contaFilter]
+  );
+
+  const filteredContasDropdown = useMemo(() => {
+    const q = contaSearch
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
+    if (!q) return activeContas;
+    return activeContas.filter((c) => {
+      const text = `${c.codigo} ${c.nome}`
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return text.includes(q);
+    });
+  }, [activeContas, contaSearch]);
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() => {
     try { return (sessionStorage.getItem('cn_lancamentos_sortOrder') as 'desc' | 'asc') || 'desc'; } catch { return 'desc'; }
   });
@@ -383,24 +432,114 @@ const LancamentosTab = React.memo(({
           </div>
 
 
-          <select
-            className={cn(
-              "bg-background/60 border text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150 max-w-[230px]",
-              contaFilter !== 'TODOS' ? "border-primary/60 text-primary font-bold" : "border-surface-variant"
+          <div className="relative" ref={contaDropdownRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setContaDropdownOpen((o) => !o);
+                setContaSearch('');
+              }}
+              title="Filtrar por Conta Contábil (digite para buscar)"
+              className={cn(
+                "bg-background/60 border text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150 flex items-center justify-between gap-2 min-w-[180px] max-w-[240px]",
+                contaFilter !== 'TODOS'
+                  ? "border-primary/60 text-primary font-bold"
+                  : "border-surface-variant text-on-surface"
+              )}
+            >
+              <span className="truncate">
+                {selectedContaObj ? `${selectedContaObj.codigo} - ${selectedContaObj.nome}` : 'Todas as Contas'}
+              </span>
+              <span className="flex items-center gap-1 shrink-0">
+                {contaFilter !== 'TODOS' && (
+                  <span
+                    role="button"
+                    aria-label="Limpar conta contábil"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setContaFilter('TODOS');
+                      setContaDropdownOpen(false);
+                    }}
+                    className="p-0.5 rounded hover:bg-white/10 text-on-surface-variant hover:text-rose-400"
+                  >
+                    <X size={13} />
+                  </span>
+                )}
+                <ChevronDown size={14} className={cn("transition-transform", contaDropdownOpen && "rotate-180")} />
+              </span>
+            </button>
+
+            {contaDropdownOpen && (
+              <div className="absolute left-0 mt-1.5 w-72 bg-[#131826] border border-white/15 rounded-xl shadow-2xl z-[60] overflow-hidden">
+                <div className="p-2 border-b border-white/10">
+                  <div className="flex items-center gap-2 bg-surface-variant/30 border border-white/10 rounded-lg px-2.5 py-1.5 focus-within:border-primary/60">
+                    <Search size={14} className="text-on-surface-variant shrink-0" />
+                    <input
+                      ref={contaSearchInputRef}
+                      type="text"
+                      value={contaSearch}
+                      onChange={(e) => setContaSearch(e.target.value)}
+                      placeholder="Digite ex: 13, férias, folha..."
+                      className="w-full bg-transparent text-xs text-on-surface placeholder:text-on-surface-variant/60 outline-none"
+                    />
+                    {contaSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setContaSearch('')}
+                        className="text-on-surface-variant hover:text-on-surface"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-64 overflow-y-auto py-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContaFilter('TODOS');
+                      setContaDropdownOpen(false);
+                    }}
+                    className={cn(
+                      "w-full text-left px-3 py-2 text-xs hover:bg-white/10 transition flex items-center justify-between",
+                      contaFilter === 'TODOS' ? "text-primary font-bold bg-primary/10" : "text-on-surface-variant"
+                    )}
+                  >
+                    <span>Todas as Contas</span>
+                    {contaFilter === 'TODOS' && <Check size={13} />}
+                  </button>
+                  {filteredContasDropdown.map((c) => {
+                    const isSelected = String(c.id) === String(contaFilter);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setContaFilter(String(c.id));
+                          setContaDropdownOpen(false);
+                        }}
+                        className={cn(
+                          "w-full text-left px-3 py-2 text-xs hover:bg-white/10 transition flex items-center gap-2",
+                          isSelected ? "bg-primary/15 text-primary font-bold" : "text-on-surface"
+                        )}
+                      >
+                        <span className="px-1.5 py-0.5 rounded bg-primary/20 text-primary font-mono text-[10px] font-bold shrink-0">
+                          {c.codigo}
+                        </span>
+                        <span className="truncate flex-1">{c.nome}</span>
+                        {isSelected && <Check size={13} className="shrink-0" />}
+                      </button>
+                    );
+                  })}
+                  {filteredContasDropdown.length === 0 && (
+                    <div className="px-3 py-4 text-center text-xs text-on-surface-variant">
+                      Nenhuma conta encontrada para "{contaSearch}".
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
-            value={contaFilter}
-            onChange={(e) => setContaFilter(e.target.value)}
-            title="Filtrar por Conta Contábil"
-          >
-            <option value="TODOS" className="bg-surface text-on-surface font-normal">Todas as Contas</option>
-            {contasContabeis
-              .filter((c) => c.ativo !== false)
-              .map((c) => (
-                <option key={c.id} value={String(c.id)} className="bg-surface text-on-surface font-normal">
-                  {c.codigo} - {c.nome}
-                </option>
-              ))}
-          </select>
+          </div>
 
           <select
             className={cn(
