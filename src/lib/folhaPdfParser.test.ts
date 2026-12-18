@@ -148,4 +148,52 @@ RECIBO DE FÉRIAS
     expect(parsed.totalInformado).toBe(3341.93);
     expect(parsed.confereTotal).toBe(true);
   });
+
+  it('lê Aviso e Recibo de Férias (individual e múltiplos no mesmo PDF) com data do recibo e período de gozo', () => {
+    const reciboFeriasText = `
+AVISO E RECIBO DE FÉRIAS
+AVISO PRÉVIO DE FÉRIAS
+NOTIFICAÇÃO
+Nome do empregado Número Carteira Profissional Série
+VALDENIRA CARMINATTI DA SILVA 54768 00008
+PERÍODOS
+22/12/2022 A 21/12/2023 21/12/2026 A 04/01/2027 = 15 Dias
+TOTAL DOS PROVENTOS: 1.577,89 P
+TOTAL DOS DESCONTOS: 118,34 D
+TOTAL LIQUIDO: 1.459,55 P
+CIENTE, Data: 19/11/2026
+VALDENIRA CARMINATTI DA SILVA CENTRO EDUCACIONAL DE ITAQUIRAI LTDA
+CNPJ: 04.571.721/0001-02
+RECIBO DE FÉRIAS
+Recebi da firma CENTRO EDUCACIONAL DE ITAQUIRAI LTDA, estabelecida a RUA ANTONIO DE MELO GONÇALVES, 215 em ITAQUIRAI a importância de R$ 1.459,55
+Data: 18/12/2026
+ITAQUIRAI VALDENIRA CARMINATTI DA SILVA
+AVISO E RECIBO DE FÉRIAS
+Nome do empregado Número Carteira Profissional Série
+VALDENIRA CARMINATTI DA SILVA 54768 00008
+22/12/2023 A 21/12/2024 05/01/2027 A 19/01/2027 = 15 Dias
+TOTAL LIQUIDO: 1.433,87 P
+CIENTE, Data: 04/12/2026
+RECIBO DE FÉRIAS
+Recebi da firma CENTRO EDUCACIONAL DE ITAQUIRAI LTDA, estabelecida a RUA ANTONIO DE MELO GONÇALVES, 215 em ITAQUIRAI a importância de R$ 1.433,87
+Data: 31/12/2026
+`;
+    const parsed = parseFolhaLiquidosText(reciboFeriasText);
+    expect(parsed.empresaPdf).toBe('CENTRO EDUCACIONAL DE ITAQUIRAI LTDA');
+    expect(parsed.calculo).toBe('Férias');
+    expect(parsed.itens).toHaveLength(2);
+    expect(parsed.itens[0]).toMatchObject({
+      nome: 'VALDENIRA CARMINATTI DA SILVA',
+      valor: 1459.55,
+      vencimento: '2026-12-18',
+      obs: '21/12/2026 A 04/01/2027 = 15 Dias',
+    });
+    expect(parsed.itens[1]).toMatchObject({
+      nome: 'VALDENIRA CARMINATTI DA SILVA',
+      valor: 1433.87,
+      vencimento: '2026-12-31',
+      obs: '05/01/2027 A 19/01/2027 = 15 Dias',
+    });
+    expect(parsed.somaItens).toBe(2893.42);
+  });
 });

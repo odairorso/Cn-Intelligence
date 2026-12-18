@@ -30,6 +30,7 @@ interface EditableRow {
   fornecedorFinal: string;
   cpf?: string;
   obs?: string;
+  vencimento?: string;
   matchedSupplier: Supplier | null;
   valor: number;
   selected: boolean;
@@ -74,6 +75,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
         fornecedorFinal: matched ? matched.nome : it.nome,
         cpf: it.cpf,
         obs: it.obs,
+        vencimento: it.vencimento,
         matchedSupplier: matched,
         valor: it.valor,
         selected: true,
@@ -184,7 +186,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
           fornecedor: r.fornecedorFinal.trim(),
           descricao: descFinal,
           empresa: empresa || 'CN',
-          vencimento,
+          vencimento: r.vencimento || vencimento,
           pagamento: status === 'PAGO' ? pagamento : null,
           valor: Math.round(r.valor * 100) / 100,
           status,
@@ -414,6 +416,9 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
                 <th className="px-3 py-2.5 w-16">Cód.</th>
                 <th className="px-3 py-2.5">Funcionário / Fornecedor (editável)</th>
                 <th className="px-3 py-2.5 w-44">Cadastro Fornecedor</th>
+                {rows.some((r) => Boolean(r.vencimento)) && (
+                  <th className="px-3 py-2.5 w-32">Vencimento</th>
+                )}
                 <th className="px-4 py-2.5 text-right w-36">Valor Líquido (editável)</th>
               </tr>
             </thead>
@@ -446,6 +451,11 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
                         }
                         className="w-full bg-transparent border border-transparent hover:border-white/10 focus:border-primary focus:bg-[#161b2a] rounded px-2 py-1 text-xs text-on-surface outline-none"
                       />
+                      {r.obs && (
+                        <div className="px-2 text-[10px] text-on-surface-variant/80 truncate">
+                          {r.obs}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       {liveMatch ? (
@@ -458,6 +468,20 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
                         </span>
                       )}
                     </td>
+                    {rows.some((rowItem) => Boolean(rowItem.vencimento)) && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="date"
+                          value={r.vencimento || vencimento}
+                          onChange={(e) =>
+                            setRows((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, vencimento: e.target.value } : item))
+                            )
+                          }
+                          className="bg-[#161b2a] border border-white/10 rounded px-2 py-1 text-[11px] text-white outline-none focus:border-primary"
+                        />
+                      </td>
+                    )}
                     <td className="px-4 py-2 text-right">
                       <input
                         type="number"

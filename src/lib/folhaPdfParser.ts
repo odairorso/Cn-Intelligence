@@ -7,6 +7,7 @@ export interface FolhaPdfItem {
   identidade?: string;
   cpf?: string;
   obs?: string;
+  vencimento?: string; // YYYY-MM-DD (usado em recibos individuais de férias com datas diferentes)
   valor: number;
 }
 
@@ -240,6 +241,11 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
     }
   }
 
+  // Fallback específico para "AVISO E RECIBO DE FÉRIAS" individual (1 funcionário por PDF ou por página)
+  if (itens.length === 0 && /AVISO\s+E\s+RECIBO\s+DE\s+F[ÉE]RIAS|RECIBO\s+DE\s+F[ÉE]RIAS/i.test(rawText)) {
+    return parseReciboFeriasText(lines, rawText);
+  }
+
   const somaCentavos = itens.reduce((acc, it) => acc + Math.round(it.valor * 100), 0);
   const somaItens = somaCentavos / 100;
   const confereTotal =
@@ -256,6 +262,134 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
     totalInformado,
     somaItens,
     confereTotal,
+    itens,
+  };
+}
+
+/**
+ * Lê "AVISO E RECIBO DE FÉRIAS" (Domínio / Batistote e modelos equivalentes),
+ * suportando tanto 1 recibo por PDF quanto múltiplos recibos concatenados no mesmo arquivo.
+ */
+function parseReciboFeriasText(lines: string[], rawText: string): FolhaPdfParsed {
+  // Divide em blocos caso haja vários recibos de férias no mesmo PDF
+  const chunks = String(rawText || '')
+    .split(/(?=AVISO\s+E\s+RECIBO\s+DE\s+F[ÉE]RIAS)/i)
+    .map((c) => c.trim())
+    .filter((c) => /RECIBO\s+DE\s+F[ÉE]RIAS|TOTAL\s+L[ÍI]QUIDO/i.test(c));
+
+  const blocks = chunks.length > 0 ? chunks : [lines.join('\n')];
+
+  let empresaPdf = '';
+  let cnpj = '';
+  let competencia = '';
+  let vencimentoSugerido: string | undefined;
+  const itens: FolhaPdfItem[] = [];
+
+  for (let idx = 0; idx < blocks.length; idx++) {
+    const block = blocks[idx];
+    const blockLines = block
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+    // 1. Empresa ("Recebi da firma CENTRO EDUCACIONAL DE ITAQUIRAI LTDA, ...")
+    if (!empresaPdf) {
+      const mEmp = block.match(/Recebi\s+da\s+firma\s+([A-ZÀ-Ÿ0-9\s.&\-/]+?)(?:,\s*estabelecida|\s+CNPJ|\n)/i);
+      if (mEmp) empresaPdf = mEmp[1].replace(/\s+/g, ' ').trim();
+    }
+    if (!cnpj) {
+      const mCnpj = block.match(/CNPJ:\s*([\d./\-]+)/i);
+      if (mCnpj) cnpj = mCnpj[1].trim();
+    }
+
+    // 2. Valor líquido ("TOTAL LIQUIDO: 1.459,55 P" ou "importância de R$ 1.459,55")
+    let valor = NaN;
+    const mLiq = block.match(/TOTAL\s+L[ÍI]QUIDO:\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i);
+    if (mLiq) {
+      valor = parseBrMoney(mLiq[1]);
+    } else {
+      const mImp = block.match(/import[âa]ncia(?:\s+l[íi]quida)?\s+de\s+R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})/i);
+      if (mImp) valor = parseBrMoney(mImp[1]);
+    }
+    if (!Number.isFinite(valor) || valor <= 0) continue;
+
+    // 3. Nome do empregado
+    let nome = '';
+    for (let i = 0; i < blockLines.length; i++) {
+      if (/^Nome\s+do\s+empregado/i.test(blockLines[i]) && blockLines[i + 1]) {
+        // Linha seguinte normalmente vem "VALDENIRA CARMINATTI DA SILVA 54768 00008"
+        const cand = blockLines[i + 1]
+          .replace(/\s+\d{3,10}(?:\s+\d{2,8})?\s*$/, '')
+          .trim();
+        if (cand.length >= 4 && !/^PER[ÍI]ODOS/i.test(cand)) {
+          nome = cand.toUpperCase();
+          break;
+        }
+      }
+    }
+    // Fallback: linha de assinatura após "ITAQUIRAI" / antes de "CENTRO EDUCACIONAL" ou linha isolada em maiúsculas
+    if (!nome) {
+      for (const l of blockLines) {
+        const mSig = l.match(/^([A-ZÀ-Ÿ][A-ZÀ-Ÿ\s'.\-]{5,}?)\s+(?:CENTRO\s+EDUCACIONAL|COLEGIO\s+NAVIRAI|FACULDADE|FACEMS|UNOPAR)/);
+        if (mSig) {
+          nome = mSig[1].trim().toUpperCase();
+          break;
+        }
+      }
+    }
+    if (!nome) {
+      // Último recurso: última linha composta apenas por letras maiúsculas (assinatura do recibo)
+      for (let i = blockLines.length - 1; i >= 0; i--) {
+        const l = blockLines[i];
+        if (
+          /^[A-ZÀ-Ÿ][A-ZÀ-Ÿ\s'.\-]{6,}$/.test(l) &&
+          !/^(AVISO|NOTIFICA|PER[ÍI]ODOS|BASE PARA|PROVENTOS|RECIBO|CIENTE|ITAQUIRAI|NAVIRAI|TOTAL)/.test(l) &&
+          !l.includes('LTDA')
+        ) {
+          nome = l.trim().toUpperCase();
+          break;
+        }
+      }
+    }
+    if (!nome || nome.length < 3) continue;
+
+    // 4. Período de Gozo (ex: "21/12/2026 A 04/01/2027 = 15 Dias")
+    const mGozo = block.match(/(\d{2}\/\d{2}\/\d{4}\s+A\s+\d{2}\/\d{2}\/\d{4}\s*=\s*\d+\s*Dias)/i);
+    const obs = mGozo ? mGozo[1].replace(/\s+/g, ' ').trim() : undefined;
+
+    // 5. Data do Recibo (a ÚLTIMA ocorrência de "Data: DD/MM/AAAA" é a data do pagamento/recibo; a 1ª é a do aviso prévio)
+    const dataMatches = [...block.matchAll(/Data:\s*(\d{2}\/\d{2}\/\d{4})/gi)];
+    const lastDateStr = dataMatches.length > 0 ? dataMatches[dataMatches.length - 1][1] : undefined;
+    const itemVenc = lastDateStr ? parseBrDateToIso(lastDateStr) : undefined;
+
+    if (!vencimentoSugerido && itemVenc) {
+      vencimentoSugerido = itemVenc;
+      competencia = `${itemVenc.slice(5, 7)}/${itemVenc.slice(0, 4)}`;
+    }
+
+    itens.push({
+      codigo: String(idx + 1),
+      nome,
+      obs,
+      vencimento: itemVenc,
+      valor,
+    });
+  }
+
+  const somaCentavos = itens.reduce((acc, it) => acc + Math.round(it.valor * 100), 0);
+  const somaItens = somaCentavos / 100;
+
+  return {
+    empresaPdf,
+    cnpj: cnpj || undefined,
+    calculo: 'Férias',
+    competencia,
+    vencimentoSugerido,
+    totalInformado: somaItens > 0 ? somaItens : null,
+    somaItens,
+    confereTotal: itens.length > 0,
     itens,
   };
 }

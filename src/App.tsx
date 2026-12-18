@@ -860,24 +860,15 @@ export default function App() {
   };
 
   const handleFolhaPdfUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(event.target.files || []) as File[];
+    if (files.length === 0) return;
 
     setIsProcessingFolhaPdf(true);
     try {
-      const lowerName = file.name.toLowerCase();
-      const isXlsx = lowerName.endsWith('.xlsx');
-      const isCsv = lowerName.endsWith('.csv');
-      const isImage = /\.(png|jpe?g|webp)$/i.test(lowerName) || file.type.startsWith('image/');
-      const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
-
-      if (lowerName.endsWith('.xls') && !isXlsx) {
-        showNotification('Formato .xls antigo não é suportado. Salve como .xlsx, .pdf ou print/imagem.', 'error');
-        return;
-      }
-
       showNotification(
-        isImage ? 'Lendo imagem da folha com IA...' : 'Lendo arquivo da folha de pagamento...',
+        files.length > 1
+          ? `Lendo ${files.length} arquivos da folha/férias...`
+          : 'Lendo arquivo da folha de pagamento...',
         'info'
       );
 
@@ -888,77 +879,116 @@ export default function App() {
         safeCentrosCusto.length ? Promise.resolve() : fetchCentrosCusto(true),
       ]);
 
-      let parsed: FolhaPdfParsed | null = null;
+      const parseSingleFile = async (file: File): Promise<FolhaPdfParsed | null> => {
+        const lowerName = file.name.toLowerCase();
+        const isXlsx = lowerName.endsWith('.xlsx');
+        const isCsv = lowerName.endsWith('.csv');
+        const isImage = /\.(png|jpe?g|webp)$/i.test(lowerName) || file.type.startsWith('image/');
+        const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
 
-      if (isXlsx) {
-        const readXlsxFile = await loadReadXlsxFile();
-        const sheets = await readXlsxFile(file);
-        let bestParsed: FolhaPdfParsed | null = null;
-        for (const s of sheets) {
-          const candidate = parseFolhaSpreadsheetMatrix(s.data as unknown[][]);
-          if (candidate.itens.length > (bestParsed?.itens.length || 0)) {
-            bestParsed = candidate;
-          }
-        }
-        parsed = bestParsed;
-      } else if (isCsv) {
-        const text = await file.text();
-        const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter((l) => l.trim());
-        const sep = (rawLines[0] || '').includes(';') ? ';' : ',';
-        const matrix = rawLines.map((line) => line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
-        parsed = parseFolhaSpreadsheetMatrix(matrix);
-      } else if (isImage) {
-        const compressed = await compressImageFileToJpegBase64(file);
-        parsed = await api.extractFolha(compressed.base64, compressed.mimeType, file.name);
-      } else if (isPdf) {
-        const pdfjsLib = await loadPdfJs();
-        const buffer = await file.arrayBuffer();
-        const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
-
-        // 1. Lê página 1 primeiro: se já tiver a tabela completa + TOTAL (ex: Planilha + Recibos), para na hora!
-        const page1 = await doc.getPage(1);
-        const content1 = await page1.getTextContent();
-        const lines1 = reconstructPdfLinesFromItems(content1.items as any[]);
-        let localParsed = parseFolhaLiquidosText(lines1.join('\n'));
-
-        // Se é relatório multi-página (ex: Domínio com 2-8 páginas) e ainda não achou o total, lê as próximas páginas
-        if (doc.numPages > 1 && !(localParsed.itens.length > 0 && localParsed.totalInformado !== null)) {
-          const allLines = [...lines1];
-          const maxPages = Math.min(doc.numPages, 10);
-          for (let p = 2; p <= maxPages; p++) {
-            const page = await doc.getPage(p);
-            const content = await page.getTextContent();
-            allLines.push(...reconstructPdfLinesFromItems(content.items as any[]));
-          }
-          const multiParsed = parseFolhaLiquidosText(allLines.join('\n'));
-          if (multiParsed.itens.length > localParsed.itens.length) {
-            localParsed = multiParsed;
-          }
+        if (lowerName.endsWith('.xls') && !isXlsx) {
+          throw new Error('Formato .xls antigo não é suportado. Salve como .xlsx, .pdf ou print/imagem.');
         }
 
-        if (localParsed.itens.length > 0) {
-          parsed = localParsed;
-        } else {
-          // 2. Fallback ultra-rápido: renderiza APENAS a página 1 em JPEG leve (~150KB) e envia para Gemini Vision.
-          // Funciona mesmo em PDFs de 20 páginas/15MB (como Planilha + Recibos) e responde em ~2-4s!
+        if (isXlsx) {
+          const readXlsxFile = await loadReadXlsxFile();
+          const sheets = await readXlsxFile(file);
+          let bestParsed: FolhaPdfParsed | null = null;
+          for (const s of sheets) {
+            const candidate = parseFolhaSpreadsheetMatrix(s.data as unknown[][]);
+            if (candidate.itens.length > (bestParsed?.itens.length || 0)) {
+              bestParsed = candidate;
+            }
+          }
+          return bestParsed;
+        }
+        if (isCsv) {
+          const text = await file.text();
+          const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter((l) => l.trim());
+          const sep = (rawLines[0] || '').includes(';') ? ';' : ',';
+          const matrix = rawLines.map((line) => line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
+          return parseFolhaSpreadsheetMatrix(matrix);
+        }
+        if (isImage) {
+          const compressed = await compressImageFileToJpegBase64(file);
+          return await api.extractFolha(compressed.base64, compressed.mimeType, file.name);
+        }
+        if (isPdf) {
+          const pdfjsLib = await loadPdfJs();
+          const buffer = await file.arrayBuffer();
+          const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
+
+          const page1 = await doc.getPage(1);
+          const content1 = await page1.getTextContent();
+          const lines1 = reconstructPdfLinesFromItems(content1.items as any[]);
+          let localParsed = parseFolhaLiquidosText(lines1.join('\n'));
+
+          if (doc.numPages > 1 && !(localParsed.itens.length > 0 && localParsed.totalInformado !== null)) {
+            const allLines = [...lines1];
+            const maxPages = Math.min(doc.numPages, 10);
+            for (let p = 2; p <= maxPages; p++) {
+              const page = await doc.getPage(p);
+              const content = await page.getTextContent();
+              allLines.push(...reconstructPdfLinesFromItems(content.items as any[]));
+            }
+            const multiParsed = parseFolhaLiquidosText(allLines.join('\n'));
+            if (multiParsed.itens.length > localParsed.itens.length) {
+              localParsed = multiParsed;
+            }
+          }
+
+          if (localParsed.itens.length > 0) return localParsed;
+
           showNotification('Lendo tabela da página 1 com IA...', 'info');
           const rendered = await renderPdfPageToJpegBase64(page1);
-          parsed = await api.extractFolha(rendered.base64, rendered.mimeType, file.name);
+          return await api.extractFolha(rendered.base64, rendered.mimeType, file.name);
         }
-      } else {
-        showNotification('Formato não suportado. Envie PDF, Excel (.xlsx), CSV ou Imagem (JPG/PNG).', 'error');
-        return;
+
+        throw new Error('Formato não suportado. Envie PDF, Excel (.xlsx), CSV ou Imagem (JPG/PNG).');
+      };
+
+      const results: FolhaPdfParsed[] = [];
+      for (const f of files) {
+        const res = await parseSingleFile(f);
+        if (res && Array.isArray(res.itens) && res.itens.length > 0) {
+          results.push(res);
+        }
       }
 
-      if (!parsed || !Array.isArray(parsed.itens) || parsed.itens.length === 0) {
+      if (results.length === 0) {
         showNotification(
-          'Não foram encontrados funcionários com valores líquidos neste arquivo. Verifique se a tabela está legível.',
+          'Não foram encontrados funcionários com valores líquidos neste(s) arquivo(s). Verifique se o texto ou tabela está legível.',
           'error'
         );
         return;
       }
 
-      setFolhaPdfData({ fileName: file.name, parsed });
+      let merged: FolhaPdfParsed;
+      if (results.length === 1) {
+        merged = results[0];
+      } else {
+        const allItens = results.flatMap((r) => r.itens).map((it, idx) => ({
+          ...it,
+          codigo: it.codigo || String(idx + 1),
+        }));
+        const somaCentavos = allItens.reduce((acc, it) => acc + Math.round(it.valor * 100), 0);
+        const somaItens = somaCentavos / 100;
+        const first = results[0];
+        merged = {
+          empresaPdf: first.empresaPdf,
+          cnpj: first.cnpj,
+          calculo: first.calculo,
+          competencia: first.competencia,
+          vencimentoSugerido: first.vencimentoSugerido,
+          totalInformado: somaItens,
+          somaItens,
+          confereTotal: true,
+          itens: allItens,
+        };
+      }
+
+      const displayName = files.length === 1 ? files[0].name : `${files.length} arquivos selecionados`;
+      setFolhaPdfData({ fileName: displayName, parsed: merged });
     } catch (error: any) {
       console.error('Error reading folha file:', error);
       showNotification(error?.message || 'Erro ao ler o arquivo da folha de pagamento.', 'error');
@@ -1895,6 +1925,7 @@ export default function App() {
                   ref={folhaPdfInputRef}
                   onChange={handleFolhaPdfUpload}
                   accept=".pdf,.xlsx,.csv,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                  multiple
                   className="hidden"
                 />
               </>
