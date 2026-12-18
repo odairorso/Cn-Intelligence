@@ -5,6 +5,8 @@ export interface FolhaPdfItem {
   codigo: string;
   nome: string;
   identidade?: string;
+  cpf?: string;
+  obs?: string;
   valor: number;
 }
 
@@ -13,21 +15,84 @@ export interface FolhaPdfParsed {
   cnpj?: string;
   calculo: string;
   competencia: string;
+  vencimentoSugerido?: string; // YYYY-MM-DD
   totalInformado: number | null;
   somaItens: number;
   confereTotal: boolean;
   itens: FolhaPdfItem[];
 }
 
-function parseBrMoney(raw: string): number {
-  const cleaned = String(raw || '').trim().replace(/\./g, '').replace(',', '.');
-  const n = Number(cleaned);
+function parseBrMoney(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : NaN;
+  }
+  const str = String(raw || '')
+    .replace(/R\$/gi, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!str) return NaN;
+  let normalized = str;
+  if (str.includes(',') && str.includes('.')) {
+    normalized = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes(',')) {
+    normalized = str.replace(',', '.');
+  }
+  const n = Number(normalized);
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+}
+
+function parseBrDateToIso(text: string): string | undefined {
+  const m = String(text || '').match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  if (!m) return undefined;
+  const [, dd, mm, yyyy] = m;
+  const d = Number(dd);
+  const mo = Number(mm);
+  const y = Number(yyyy);
+  if (d < 1 || d > 31 || mo < 1 || mo > 12 || y < 2000 || y > 2100) return undefined;
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function extractTitleMetadata(line: string): {
+  empresa?: string;
+  calculo?: string;
+  competencia?: string;
+  vencimentoSugerido?: string;
+} {
+  const clean = String(line || '').replace(/\s+/g, ' ').trim();
+  const norm = stripAccents(clean).toUpperCase();
+  if (!clean) return {};
+
+  const result: { empresa?: string; calculo?: string; competencia?: string; vencimentoSugerido?: string } = {};
+
+  if (norm.includes('FACEMS')) result.empresa = 'FACEMS';
+  else if (norm.includes('ITAQUIRAI')) result.empresa = 'ITAQUIRAI';
+  else if (norm.includes('UNOPAR')) result.empresa = 'UNOPAR';
+  else if (norm.includes('INFANTIL') || /\bCEI\b/.test(norm)) result.empresa = 'CEI';
+  else if (norm.includes('COLEGIO NAVIRAI') || /\bCN\b/.test(norm)) result.empresa = 'CN';
+
+  const venc = parseBrDateToIso(clean);
+  if (venc) {
+    result.vencimentoSugerido = venc;
+    result.competencia = `${venc.slice(5, 7)}/${venc.slice(0, 4)}`;
+  }
+
+  if (norm.includes('13') || norm.includes('DECIMO')) {
+    const m13 = clean.match(/(\d+[ªºo.]?\s*PARCELA\s*13[ºªo.]?\s*SAL[ÁA]RIO|13[ºªo.]?\s*(?:INTEGRAL|SAL[ÁA]RIO|PARCELA)[^\d]*)/i);
+    result.calculo = m13 ? m13[1].trim() : '13º Salário';
+  } else if (norm.includes('FERIAS')) {
+    result.calculo = 'Férias';
+  } else if (norm.includes('ADIANT') || norm.includes('VALE')) {
+    result.calculo = 'Adiantamento Salarial';
+  } else if (norm.includes('FOLHA') || norm.includes('SALARIO') || norm.includes('LIQUIDO')) {
+    result.calculo = 'Folha de Pagamento';
+  }
+
+  return result;
 }
 
 /**
  * Reconstrói linhas visuais a partir dos itens posicionais (X, Y) do pdfjs-dist,
- * garantindo que colunas (Código, Nome, Identidade, Valor) fiquem na mesma linha.
+ * garantindo que colunas (Código, Nome, Identidade/CPF, Banco, Valor) fiquem na mesma linha.
  */
 export function reconstructPdfLinesFromItems(
   items: Array<{ str?: string; transform?: number[] }>
@@ -57,10 +122,27 @@ export function reconstructPdfLinesFromItems(
   });
 }
 
-const IGNORED_LINE_RE = /^(RELA[ÇC][ÃA]O|C[ÓO]DIGO\s+NOME|EMPRESA:|CNPJ:|C[ÁA]LCULO:|COMPET[ÊE]NCIA:|P[ÁA]GINA:|EMISS[ÃA]O:|HORAS:|EMPREGADOS\b|ESTAGI[ÁA]RIOS:|CONTRIBUINTES:|TOTAL DA EMPRESA|SISTEMA LICENCIADO|NAVIRAI,|RESPONS[ÁA]VEL)/i;
+const IGNORED_LINE_RE =
+  /^(RELA[ÇC][ÃA]O|C[ÓO]DIGO\s+NOME|NOME\s+(?:BANCO|CPF|AG[ÊE]NCIA|LIQ|LQ|VALOR)|EMPRESA:|CNPJ:|C[ÁA]LCULO:|COMPET[ÊE]NCIA:|P[ÁA]GINA:|EMISS[ÃA]O:|HORAS:|EMPREGADOS\b|ESTAGI[ÁA]RIOS:|CONTRIBUINTES:|TOTAL DA EMPRESA|TOTAL\b|SISTEMA LICENCIADO|NAVIRAI,|RESPONS[ÁA]VEL)/i;
 
-// Padrão: <código> <nome em letras> [identidade opcional] <valor 1.234,56>
-const EMPLOYEE_LINE_RE = /^(\d{1,6})\s+([A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ\s'.\-/]+?)\s+(?:([0-9][0-9.\-/A-Za-z]{2,18})\s+)?(\d{1,3}(?:\.\d{3})*,\d{2})$/;
+// Padrão 1 (Batistote / Domínio): <código> <nome em letras> [identidade opcional] <valor 1.234,56>
+const DOMINIO_LINE_RE =
+  /^(\d{1,6})\s+([A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ\s'.\-/]+?)\s+(?:([0-9][0-9.\-/A-Za-z]{2,18})\s+)?(\d{1,3}(?:\.\d{3})*,\d{2})$/;
+
+// Padrão 2 (Planilha FACEMS/Contadores exportada em PDF):
+// [1|2|##] <NOME> [BANCO] [CPF] [AGENCIA] [CONTA] R$ 1.262,85 [OBS]
+const SPREADSHEET_PDF_LINE_RE =
+  /^(?:(\d{1,4}|#+)\s+)?([A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ\s'.\-]{3,}?)\s+(?:(?:BB|BRADESCO|SICREDI|ITAU|ITAÚ|CAIXA|CEF|SANTANDER|SICOOB|NUBANK|INTER|PIX|C6|BTG|BANCO\s+DO\s+BRASIL)\s+)?(?:(\d{3}\.?\d{3}\.?\d{3}-?\d{2})\s+)?(?:[0-9]{3,5}-?[0-9Xx]?\s+)?(?:[0-9.]{3,12}-?[0-9Xx]\s+)?R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2})(?:\s+([A-ZÀ-Ÿa-zà-ÿ0-9\s.\-/]{2,40}))?$/i;
+
+const BANK_STOPWORDS = new Set(['BB', 'PIX', 'CEF', 'SICREDI', 'BRADESCO', 'ITAU', 'CAIXA', 'SANTANDER', 'SICOOB']);
+
+function cleanNameFromBankSuffix(rawName: string): string {
+  const tokens = rawName.replace(/\s+/g, ' ').trim().split(' ');
+  while (tokens.length > 1 && BANK_STOPWORDS.has(stripAccents(tokens[tokens.length - 1]).toUpperCase())) {
+    tokens.pop();
+  }
+  return tokens.join(' ').trim().toUpperCase();
+}
 
 export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
   const lines = String(rawText || '')
@@ -74,46 +156,88 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
   let cnpj = '';
   let calculo = '';
   let competencia = '';
+  let vencimentoSugerido: string | undefined;
   let totalInformado: number | null = null;
   const itens: FolhaPdfItem[] = [];
+  let inSpreadsheetTable = false;
 
-  for (const line of lines) {
-    if (!empresaPdf) {
-      const mEmp = line.match(/Empresa:\s*(.+?)(?:\s+P[áa]gina:|$)/i);
-      if (mEmp) empresaPdf = mEmp[1].trim();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Metadados estilo Domínio (sempre têm prioridade sobre inferência de título)
+    const mEmp = line.match(/^Empresa:\s*(.+?)(?:\s+P[áa]gina:|$)/i);
+    if (mEmp) empresaPdf = mEmp[1].trim();
+
+    const mCnpj = line.match(/^CNPJ:\s*([\d./\-]+)/i);
+    if (mCnpj) cnpj = mCnpj[1].trim();
+
+    const mCalc = line.match(/^C[áa]lculo:\s*(.+?)(?:\s+Horas:|$)/i);
+    if (mCalc) calculo = mCalc[1].trim();
+
+    const mComp = line.match(/^Compet[êe]ncia:\s*(\d{2}\/\d{4})/i);
+    if (mComp) competencia = mComp[1].trim();
+
+    // Metadados estilo título de planilha (ex: "FACEMS 2ª PARCELA 13º SALÁRIO PAGAR ATÉ 18/12/2026")
+    if (itens.length === 0 && !/^RELA[ÇC][ÃA]O\s+GERAL\s+DOS\s+L[ÍI]QUIDOS/i.test(line)) {
+      const meta = extractTitleMetadata(line);
+      if (!empresaPdf && meta.empresa) empresaPdf = meta.empresa;
+      if (!calculo && meta.calculo) calculo = meta.calculo;
+      if (!competencia && meta.competencia) competencia = meta.competencia;
+      if (!vencimentoSugerido && meta.vencimentoSugerido) vencimentoSugerido = meta.vencimentoSugerido;
     }
-    if (!cnpj) {
-      const mCnpj = line.match(/CNPJ:\s*([\d./\-]+)/i);
-      if (mCnpj) cnpj = mCnpj[1].trim();
+
+    if (/^NOME\s+.*(?:LIQ|LQ|VALOR|SAL[ÁA]RIO)/i.test(stripAccents(line))) {
+      inSpreadsheetTable = true;
+      continue;
     }
-    if (!calculo) {
-      const mCalc = line.match(/C[áa]lculo:\s*(.+?)(?:\s+Horas:|$)/i);
-      if (mCalc) calculo = mCalc[1].trim();
-    }
-    if (!competencia) {
-      const mComp = line.match(/Compet[êe]ncia:\s*(\d{2}\/\d{4})/i);
-      if (mComp) competencia = mComp[1].trim();
-    }
-    const mTot = line.match(/Total da Empresa:\s*(\d{1,3}(?:\.\d{3})*,\d{2})/i);
-    if (mTot) {
-      const parsedTot = parseBrMoney(mTot[1]);
+
+    // Total Domínio
+    const mTotDom = line.match(/Total da Empresa:\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})/i);
+    if (mTotDom) {
+      const parsedTot = parseBrMoney(mTotDom[1]);
       if (Number.isFinite(parsedTot)) totalInformado = parsedTot;
+      continue;
+    }
+
+    // Total Planilha (ex: "TOTAL FACEMS ANHANGUERA MATRIZ R$ 7.491,41")
+    const mTotPlan = line.match(/^TOTAL\b.*?(?:R\$\s*)(\d{1,3}(?:\.\d{3})*,\d{2})/i)
+      || (inSpreadsheetTable ? line.match(/^TOTAL\b.*?(\d{1,3}(?:\.\d{3})*,\d{2})\s*$/i) : null);
+    if (mTotPlan) {
+      const parsedTot = parseBrMoney(mTotPlan[1]);
+      if (Number.isFinite(parsedTot)) totalInformado = parsedTot;
+      // Em arquivos "PLANILHA + RECIBOS" (PDF único), depois da linha TOTAL vêm recibos individuais: paramos aqui.
+      if (itens.length > 0 && inSpreadsheetTable) break;
       continue;
     }
 
     if (IGNORED_LINE_RE.test(line)) continue;
 
-    const match = line.match(EMPLOYEE_LINE_RE);
-    if (!match) continue;
+    // 1. Tenta formato Domínio/Batistote
+    const mDom = line.match(DOMINIO_LINE_RE);
+    if (mDom) {
+      const codigo = mDom[1].trim();
+      const nome = cleanNameFromBankSuffix(mDom[2]);
+      const identidade = mDom[3] ? mDom[3].trim() : undefined;
+      const valor = parseBrMoney(mDom[4]);
+      if (nome.length >= 3 && Number.isFinite(valor) && valor > 0) {
+        itens.push({ codigo, nome, identidade, valor });
+        continue;
+      }
+    }
 
-    const codigo = match[1].trim();
-    const nome = match[2].replace(/\s+/g, ' ').trim().toUpperCase();
-    const identidade = match[3] ? match[3].trim() : undefined;
-    const valor = parseBrMoney(match[4]);
-
-    if (!nome || nome.length < 3 || !Number.isFinite(valor) || valor <= 0) continue;
-
-    itens.push({ codigo, nome, identidade, valor });
+    // 2. Tenta formato Planilha em PDF (com R$)
+    const mPlan = line.match(SPREADSHEET_PDF_LINE_RE);
+    if (mPlan) {
+      const rawCod = (mPlan[1] || '').replace(/#+/, '').trim();
+      const codigo = rawCod || String(itens.length + 1);
+      const nome = cleanNameFromBankSuffix(mPlan[2]);
+      const cpf = mPlan[3] ? mPlan[3].trim() : undefined;
+      const valor = parseBrMoney(mPlan[4]);
+      const obs = mPlan[5] ? mPlan[5].trim() : undefined;
+      if (nome.length >= 3 && !/^TOTAL\b/i.test(nome) && Number.isFinite(valor) && valor > 0) {
+        itens.push({ codigo, nome, cpf, obs, valor });
+      }
+    }
   }
 
   const somaCentavos = itens.reduce((acc, it) => acc + Math.round(it.valor * 100), 0);
@@ -128,6 +252,161 @@ export function parseFolhaLiquidosText(rawText: string): FolhaPdfParsed {
     cnpj: cnpj || undefined,
     calculo,
     competencia,
+    vencimentoSugerido,
+    totalInformado,
+    somaItens,
+    confereTotal,
+    itens,
+  };
+}
+
+/**
+ * Lê planilhas de folha de pagamento em formato matriz (Excel .xlsx ou .csv),
+ * como as planilhas enviadas por contadores ("NOME | BANCO | CPF | AGÊNCIA | CONTA | LIQUIDO / LQ FÉRIAS | OBS").
+ */
+export function parseFolhaSpreadsheetMatrix(matrix: unknown[][]): FolhaPdfParsed {
+  let empresaPdf = '';
+  let calculo = '';
+  let competencia = '';
+  let vencimentoSugerido: string | undefined;
+  let totalInformado: number | null = null;
+  const itens: FolhaPdfItem[] = [];
+
+  if (!Array.isArray(matrix) || matrix.length === 0) {
+    return {
+      empresaPdf,
+      calculo,
+      competencia,
+      totalInformado: null,
+      somaItens: 0,
+      confereTotal: false,
+      itens: [],
+    };
+  }
+
+  let headerRowIdx = -1;
+  let colNome = -1;
+  let colValor = -1;
+  let colCpf = -1;
+  let colCodigo = -1;
+  let colObs = -1;
+
+  // 1. Localiza cabeçalho e coleta metadados das linhas anteriores
+  for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const cellsNorm = row.map((c) => stripAccents(String(c ?? '')).toUpperCase().replace(/\s+/g, ' ').trim());
+
+    const nomeIdx = cellsNorm.findIndex((c) => c === 'NOME' || c.includes('EMPREGADO') || c.includes('FUNCIONARIO') || c.includes('COLABORADOR'));
+    const valorIdx = cellsNorm.findIndex(
+      (c) =>
+        c.includes('LIQUID') ||
+        c.includes('LIQUL') ||
+        /\bLQ\b/.test(c) ||
+        c === 'VALOR' ||
+        c.includes('VALOR LIQUIDO') ||
+        c.includes('A PAGAR') ||
+        c.includes('SALARIO')
+    );
+
+    if (nomeIdx >= 0 && valorIdx >= 0) {
+      headerRowIdx = r;
+      colNome = nomeIdx;
+      colValor = valorIdx;
+      colCpf = cellsNorm.findIndex((c) => c === 'CPF' || c.includes('CPF') || c.includes('IDENTIDADE'));
+      colObs = cellsNorm.findIndex((c) => c === 'OBS' || c.includes('OBSERV') || c.includes('SETOR') || c.includes('LOTACAO'));
+      colCodigo = cellsNorm.findIndex((c) => c === 'COD' || c === 'CODIGO' || c === 'MATRICULA' || c === '#');
+      break;
+    }
+
+    // Linha de título antes do cabeçalho
+    const joined = row
+      .map((c) => String(c ?? '').trim())
+      .filter(Boolean)
+      .join(' ');
+    if (joined) {
+      const meta = extractTitleMetadata(joined);
+      if (!empresaPdf && meta.empresa) empresaPdf = meta.empresa;
+      if (!calculo && meta.calculo) calculo = meta.calculo;
+      if (!competencia && meta.competencia) competencia = meta.competencia;
+      if (!vencimentoSugerido && meta.vencimentoSugerido) vencimentoSugerido = meta.vencimentoSugerido;
+    }
+  }
+
+  if (headerRowIdx < 0 || colNome < 0 || colValor < 0) {
+    // Fallback: transforma em texto linha-a-linha e tenta o parser de texto
+    const textFallback = matrix
+      .map((row) => (Array.isArray(row) ? row.map((c) => String(c ?? '').trim()).filter(Boolean).join(' ') : ''))
+      .filter(Boolean)
+      .join('\n');
+    return parseFolhaLiquidosText(textFallback);
+  }
+
+  // 2. Percorre linhas de dados após o cabeçalho
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const rowTextNorm = row
+      .map((c) => stripAccents(String(c ?? '')).toUpperCase().trim())
+      .filter(Boolean)
+      .join(' ');
+
+    if (!rowTextNorm) continue;
+
+    // Linha de TOTAL
+    if (/\bTOTAL\b/.test(rowTextNorm)) {
+      const valCell = parseBrMoney(row[colValor]);
+      if (Number.isFinite(valCell) && valCell > 0) {
+        totalInformado = valCell;
+      } else {
+        for (const cell of row) {
+          const parsed = parseBrMoney(cell);
+          if (Number.isFinite(parsed) && parsed > 0) totalInformado = parsed;
+        }
+      }
+      // Também aproveita para capturar nome da empresa se veio na linha TOTAL (ex: "TOTAL FACEMS ANHANGUERA MATRIZ")
+      if (!empresaPdf) {
+        const meta = extractTitleMetadata(rowTextNorm);
+        if (meta.empresa) empresaPdf = meta.empresa;
+      }
+      continue;
+    }
+
+    const rawNome = String(row[colNome] ?? '').replace(/\s+/g, ' ').trim();
+    const valor = parseBrMoney(row[colValor]);
+    if (!rawNome || rawNome.length < 3 || !Number.isFinite(valor) || valor <= 0) continue;
+
+    let codigo = '';
+    if (colCodigo >= 0) {
+      codigo = String(row[colCodigo] ?? '').replace(/#+/, '').trim();
+    } else if (colNome > 0) {
+      const prevCell = String(row[colNome - 1] ?? '').trim();
+      if (/^\d{1,5}$/.test(prevCell)) codigo = prevCell;
+    }
+    if (!codigo) codigo = String(itens.length + 1);
+
+    const cpf = colCpf >= 0 ? String(row[colCpf] ?? '').trim() || undefined : undefined;
+    const obs = colObs >= 0 ? String(row[colObs] ?? '').trim() || undefined : undefined;
+
+    itens.push({
+      codigo,
+      nome: rawNome.toUpperCase(),
+      cpf,
+      obs,
+      valor,
+    });
+  }
+
+  const somaCentavos = itens.reduce((acc, it) => acc + Math.round(it.valor * 100), 0);
+  const somaItens = somaCentavos / 100;
+  const confereTotal =
+    totalInformado !== null
+      ? Math.abs(somaItens - totalInformado) < 0.01
+      : itens.length > 0;
+
+  return {
+    empresaPdf,
+    calculo,
+    competencia,
+    vencimentoSugerido,
     totalInformado,
     somaItens,
     confereTotal,
@@ -153,7 +432,9 @@ export function sugerirEmpresaFolha(empresaPdf: string, companyOptions: string[]
 
 export function sugerirContaContabilFolha(calculo: string, contas: ContaContabil[]): number | undefined {
   const norm = stripAccents(calculo || '').toUpperCase();
-  const despesas = contas.filter((c) => c.ativo !== false && (String(c.tipo).toUpperCase() === 'DESPESA' || String(c.codigo).startsWith('3')));
+  const despesas = contas.filter(
+    (c) => c.ativo !== false && (String(c.tipo).toUpperCase() === 'DESPESA' || String(c.codigo).startsWith('3'))
+  );
 
   if (norm.includes('13') || norm.includes('DECIMO')) {
     const c13 = despesas.find((c) => stripAccents(c.nome).toUpperCase().includes('13'));

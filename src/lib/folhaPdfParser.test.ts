@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   parseFolhaLiquidosText,
+  parseFolhaSpreadsheetMatrix,
   sugerirEmpresaFolha,
   sugerirContaContabilFolha,
   matchSupplierForEmployee,
@@ -69,5 +70,82 @@ describe('folhaPdfParser', () => {
     ];
     const match = matchSupplierForEmployee('ODAIR ROBERTO DOS SANTOS DE', suppliers);
     expect(match?.nome).toBe('ODAIR ROBERTO DOS SANTOS DE OLIVEIRA');
+  });
+
+  it('lê PDF tabular estilo FACEMS 2ª Parcela 13º (com BB, agência, conta, ##, R$ e OBS)', () => {
+    const facems13Pdf = `
+FACEMS 2ª PARCELA 13º SALÁRIO PAGAR ATÉ 18/12/2026
+NOME BANCO AGÊNCIA CONTA LIQUIdo OBS
+1 CAIO SANTOS DORCE BB 0954-7 40.819-0 R$ 1.262,85
+2 CELINA ESPINOSA PEREZ BB 0954-7 40.795-X R$ 831,92
+3 EMILI JULIANA PEREIRA BRADOSKI BB 0954-7 48337-0 R$ 782,82
+4 JUCIELY MORETI DOS REIS BB 0954-7 40807-7 R$ 1.441,58 LABORATÓRIO
+5 MARIANE AIME W.AZEVEDO R$ 688,93
+6 PRISCILA ALVES CRISTALDO FIAUX R$ 938,62
+7 RENATA VALERIA DA SILVA ATAIDE R$ 184,30
+## TAINARA CAVALCANTE DOS SANTOS R$ 722,89
+## THAIS SOUZA UMEMURA R$ 637,50
+TOTAL FACEMS ANHANGUERA MATRIZ R$ 7.491,41
+`;
+    const parsed = parseFolhaLiquidosText(facems13Pdf);
+    expect(parsed.empresaPdf).toBe('FACEMS');
+    expect(parsed.vencimentoSugerido).toBe('2026-12-18');
+    expect(parsed.competencia).toBe('12/2026');
+    expect(parsed.itens).toHaveLength(9);
+    expect(parsed.itens[0]).toMatchObject({ nome: 'CAIO SANTOS DORCE', valor: 1262.85 });
+    expect(parsed.itens[3]).toMatchObject({ nome: 'JUCIELY MORETI DOS REIS', valor: 1441.58, obs: 'LABORATÓRIO' });
+    expect(parsed.itens[7]).toMatchObject({ nome: 'TAINARA CAVALCANTE DOS SANTOS', valor: 722.89 });
+    expect(parsed.somaItens).toBe(7491.41);
+    expect(parsed.totalInformado).toBe(7491.41);
+    expect(parsed.confereTotal).toBe(true);
+  });
+
+  it('lê PDF tabular estilo FACEMS Férias com CPF e ignora recibos nas páginas seguintes', () => {
+    const facemsFeriasPdf = `
+FACEMS e LABORATÓRIO FÉRIAS 2026
+NOME BANCO CPF AGÊNCIA CONTA LQ FÉRIAS
+1 CAIO SANTOS DORCE BB 050.442.051-84 0954-7 40.819-0 R$ 1.644,65
+2 CELINA ESPINOSA PEREZ BB 901.007.431-53 0954-7 40.795-X R$ 1.247,29
+3 EMILI JULIANA PEREIRA BRADOSKI BB 069.591.381-67 0954-7 48337-0 R$ 1.223,05
+4 JUCIELY MORETI DOS REIS BB 027.029.941-64 0954-7 40807-7 R$ 1.808,38
+5 MARIANE AIME W.AZEVEDO R$ 999,62
+7 RENATA VALERIA DA SILVA ATAIDE R$ 245,73
+8 PRISCILA ALVES CRISTALDO FIAUX R$ 1.249,54
+9 TAINARA CAVALCANTE DOS SANTOS R$ 1.149,47
+10 THAIS SOUZA UMEMURA R$ 925,00
+TOTAL FACEMS ANHANGUERA MATRIZ E LABORATÓRIO R$ 10.492,73
+RECIBO DE FÉRIAS
+1 CAIO SANTOS DORCE R$ 1.644,65
+`;
+    const parsed = parseFolhaLiquidosText(facemsFeriasPdf);
+    expect(parsed.empresaPdf).toBe('FACEMS');
+    expect(parsed.calculo).toBe('Férias');
+    expect(parsed.itens).toHaveLength(9);
+    expect(parsed.itens[0]).toMatchObject({
+      nome: 'CAIO SANTOS DORCE',
+      cpf: '050.442.051-84',
+      valor: 1644.65,
+    });
+    expect(parsed.somaItens).toBe(10492.73);
+    expect(parsed.totalInformado).toBe(10492.73);
+    expect(parsed.confereTotal).toBe(true);
+  });
+
+  it('lê matriz de planilha Excel (.xlsx) estilo FACEMS', () => {
+    const matrix = [
+      ['FACEMS 2ª PARCELA 13º SALÁRIO PAGAR ATÉ 18/12/2026', null, null, null, null, null, null],
+      [null, 'NOME', 'BANCO', 'AGÊNCIA', 'CONTA', 'LIQUIdo', 'OBS'],
+      [1, 'CAIO SANTOS DORCE', 'BB', '0954-7', '40.819-0', 1262.85, null],
+      [4, 'JUCIELY MORETI DOS REIS', 'BB', '0954-7', '40807-7', 1441.58, 'LABORATÓRIO'],
+      ['##', 'THAIS SOUZA UMEMURA', null, null, null, 'R$ 637,50', null],
+      [null, 'TOTAL FACEMS ANHANGUERA MATRIZ', null, null, null, 3341.93, null],
+    ];
+    const parsed = parseFolhaSpreadsheetMatrix(matrix);
+    expect(parsed.empresaPdf).toBe('FACEMS');
+    expect(parsed.vencimentoSugerido).toBe('2026-12-18');
+    expect(parsed.itens).toHaveLength(3);
+    expect(parsed.somaItens).toBe(3341.93);
+    expect(parsed.totalInformado).toBe(3341.93);
+    expect(parsed.confereTotal).toBe(true);
   });
 });

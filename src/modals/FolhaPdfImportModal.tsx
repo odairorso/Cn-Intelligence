@@ -28,6 +28,8 @@ interface EditableRow {
   codigo: string;
   nomeOriginal: string;
   fornecedorFinal: string;
+  cpf?: string;
+  obs?: string;
   matchedSupplier: Supplier | null;
   valor: number;
   selected: boolean;
@@ -52,7 +54,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
   const [contaContabilId, setContaContabilId] = useState<string>(defaultContaId ? String(defaultContaId) : '');
   const [empresa, setEmpresa] = useState<string>(() => sugerirEmpresaFolha(parsed.empresaPdf, companyOptions));
   const [centroCustoId, setCentroCustoId] = useState<string>('');
-  const [vencimento, setVencimento] = useState<string>(todayInputDate());
+  const [vencimento, setVencimento] = useState<string>(parsed.vencimentoSugerido || todayInputDate());
   const [status, setStatus] = useState<TransactionStatus>('PENDENTE');
   const [banco, setBanco] = useState<string>('');
   const [pagamento, setPagamento] = useState<string>(todayInputDate());
@@ -70,6 +72,8 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
         codigo: it.codigo,
         nomeOriginal: it.nome,
         fornecedorFinal: matched ? matched.nome : it.nome,
+        cpf: it.cpf,
+        obs: it.obs,
         matchedSupplier: matched,
         valor: it.valor,
         selected: true,
@@ -91,14 +95,16 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
     [selectedRows]
   );
 
-  // Conta quantos fornecedores únicos novos serão criados
+  // Conta quantos fornecedores únicos novos serão criados (preservando CPF se vier no arquivo)
   const newSuppliersToCreate = useMemo(() => {
-    const unique = new Map<string, string>();
+    const unique = new Map<string, { nome: string; cnpj?: string }>();
     for (const r of selectedRows) {
       const liveMatch = matchSupplierForEmployee(r.fornecedorFinal, suppliers);
       if (!liveMatch) {
         const key = r.fornecedorFinal.trim().toUpperCase();
-        if (key && !unique.has(key)) unique.set(key, r.fornecedorFinal.trim());
+        if (key && !unique.has(key)) {
+          unique.set(key, { nome: r.fornecedorFinal.trim(), cnpj: r.cpf });
+        }
       }
     }
     return Array.from(unique.values());
@@ -136,9 +142,10 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
       let createdSuppliers = 0;
       if (newSuppliersToCreate.length > 0) {
         await api.createSuppliersBatch(
-          newSuppliersToCreate.map((nome) => ({
+          newSuppliersToCreate.map((s) => ({
             uid,
-            nome,
+            nome: s.nome,
+            ...(s.cnpj ? { cnpj: s.cnpj } : {}),
           }))
         );
         createdSuppliers = newSuppliersToCreate.length;
@@ -162,9 +169,11 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
       const txPayloads = selectedRows.map((r) => {
         const k = r.fornecedorFinal.trim().toUpperCase();
         const hasMultipleLinks = (nameCount.get(k) || 0) > 1;
+        const descBase = descricaoBase.trim() || 'Folha de Pagamento';
+        const descWithObs = r.obs ? `${descBase} (${r.obs})` : descBase;
         const descFinal = hasMultipleLinks
-          ? `${descricaoBase.trim() || 'Folha de Pagamento'} (Cód. ${r.codigo})`
-          : (descricaoBase.trim() || 'Folha de Pagamento');
+          ? `${descWithObs} (Cód. ${r.codigo})`
+          : descWithObs;
 
         return {
           uid,
@@ -218,7 +227,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
           <div className="min-w-0">
             <h3 className="text-lg font-black font-headline text-on-surface flex items-center gap-2">
               <FileText size={20} className="text-primary shrink-0" />
-              Importar Relatório de Folha (PDF)
+              Importar Folha de Pagamento (PDF / Planilha / Print)
             </h3>
             <p className="text-xs text-on-surface-variant truncate mt-0.5">
               {fileName} {parsed.empresaPdf ? `• ${parsed.empresaPdf}` : ''} {parsed.calculo ? `• ${parsed.calculo}` : ''} {parsed.competencia ? `(${parsed.competencia})` : ''}

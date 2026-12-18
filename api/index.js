@@ -365,7 +365,7 @@ export default async function handler(req, res) {
   }
 
   // ── Sanitização ──────────────────────────────────────
-  if (['POST', 'PUT'].includes(req.method) && req.body && route !== 'extract-boleto') {
+  if (['POST', 'PUT'].includes(req.method) && req.body && route !== 'extract-boleto' && route !== 'extract-folha') {
     req.body = sanitizeObject(req.body);
   }
 
@@ -398,6 +398,7 @@ export default async function handler(req, res) {
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
+        case 'extract-folha': { const m = await import('./_handlers/folhaExtract.js'); return m.handleExtractFolha(req, res); }
         case 'save-boleto-pattern': { const m = await import('./_handlers/boleto.js'); return m.handleSaveBoletoPattern(req, res); }
         case 'boleto-patterns': { const m = await import('./_handlers/boleto.js'); return id ? m.handleDeleteBoletoPattern(req, res) : m.handleBoletoPatterns(req, res); }
         case 'setup-tables': { const m = await import('./_handlers/admin.js'); return m.handleSetupTables(req, res); }

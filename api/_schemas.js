@@ -101,6 +101,12 @@ export const ExtractBoletoSchema = z.object({
   pdfBase64: z.string().max(4_000_000, 'PDF muito grande (limite: 3MB)').optional().nullable(),
 });
 
+export const ExtractFolhaSchema = z.object({
+  fileBase64: z.string().min(10, 'Arquivo vazio').max(4_000_000, 'Arquivo muito grande (limite: 3MB)'),
+  mimeType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+  fileName: z.string().max(500).optional().nullable(),
+});
+
 export const SaveBoletoPatternSchema = z.object({
   uid: z.string(),
   cnpj: z.string().optional().nullable(),

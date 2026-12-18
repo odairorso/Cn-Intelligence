@@ -756,6 +756,21 @@ export const api = {
   },
 
   // ─── Folha de Pagamento ────────────────────────────────────────────────────
+  async extractFolha(
+    fileBase64: string,
+    mimeType: 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp',
+    fileName?: string
+  ): Promise<any> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=extract-folha`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileBase64, mimeType, fileName }),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Falha ao ler arquivo da folha com IA');
+    return res.json();
+  },
+
   async getFolhaSegmentos(): Promise<any[]> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const res = await fetchWithSecurity(`${API_BASE}?route=folha-segmentos`);
