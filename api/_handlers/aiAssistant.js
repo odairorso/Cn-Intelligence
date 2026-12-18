@@ -1573,7 +1573,18 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
   return { ok: false, error: `Ferramenta desconhecida: ${name}` };
 }
 
-function buildFallbackAnswer(snapshot, reason) {
+function buildFallbackAnswer(snapshot, reason, mediaKind = '') {
+  if (mediaKind) {
+    const tipo = mediaKind === 'audio' ? 'áudio' : 'arquivo (PDF/foto)';
+    return [
+      `⚠️ Não consegui ler este ${tipo} agora porque o serviço de leitura multimodal está temporariamente instável.`,
+      '',
+      'Tente reenviar em alguns segundos ou, se for boleto, cole a **linha digitável** ou os dados em texto que eu processo na hora.',
+      '',
+      `_(Detalhe técnico: ${reason})_`,
+    ].join('\n');
+  }
+
   const m = snapshot.mesAtual || {};
   const v = snapshot.vencidosResumo || {};
   const rec = Number(m.receitas || 0);
@@ -1594,6 +1605,39 @@ function buildFallbackAnswer(snapshot, reason) {
     '',
     `_(IA temporariamente indisponível: ${reason})_`,
   ].join('\n');
+}
+
+export async function extractPdfTextFromBase64(dataBase64) {
+  if (!dataBase64 || typeof dataBase64 !== 'string') return '';
+  try {
+    const buf = Buffer.from(dataBase64, 'base64');
+    if (buf.length < 32) return '';
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const doc = await pdfjs.getDocument({
+      data: new Uint8Array(buf),
+      useSystemFonts: true,
+      disableFontFace: true,
+      isEvalSupported: false,
+      verbosity: 0,
+    }).promise;
+    const maxPages = Math.min(doc.numPages || 1, 4);
+    const parts = [];
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      const pageText = (content.items || [])
+        .map((item) => (typeof item?.str === 'string' ? item.str : ''))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (pageText) parts.push(pageText);
+    }
+    try { await doc.destroy(); } catch { /* ignore */ }
+    return parts.join('\n').trim().slice(0, 6000);
+  } catch (err) {
+    console.warn('[ai-assistant] Falha na extração local de texto do PDF:', err?.message || err);
+    return '';
+  }
 }
 
 export function decodeLinhaDigitavelBoleto(text) {
@@ -1717,14 +1761,19 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   }
 
   const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
-  const decodedBoleto = decodeLinhaDigitavelBoleto(cleanQuestion);
+  const mediaKind = media?.kind || media?.type || '';
+  let extractedPdfText = '';
+  if (media?.dataBase64 && String(media?.mimeType || '').toLowerCase() === 'application/pdf') {
+    extractedPdfText = await extractPdfTextFromBase64(media.dataBase64);
+  }
+  const hasUsablePdfText = extractedPdfText.length >= 40;
+  const decodedBoleto = decodeLinhaDigitavelBoleto(cleanQuestion) || (hasUsablePdfText ? decodeLinhaDigitavelBoleto(extractedPdfText) : null);
   const historyText = Array.isArray(history)
     ? history
         .slice(-12)
         .map((h) => `${h.role === 'user' ? 'Usuário' : 'Assistente'}: ${String(h.text || '').slice(0, 700)}`)
         .join('\n')
     : '';
-  const mediaKind = media?.kind || media?.type || '';
   const hojeBr = String(snapshot.hoje || '').split('-').reverse().join('/');
 
   const formatRule = channel === 'telegram'
@@ -1829,13 +1878,19 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
       console.warn('[ai-assistant] Falha ao transcrever áudio (seguindo multimodal):', trErr?.message || trErr);
     }
   }
-  const effectivePrompt = audioTranscript
-    ? `${prompt}\n\n<transcricao_audio>\n${audioTranscript}\n</transcricao_audio>`
-    : prompt;
+  const effectivePrompt = [
+    prompt,
+    hasUsablePdfText
+      ? `\n\n<conteudo_pdf_extraido arquivo="${media.fileName || 'documento.pdf'}">\n${extractedPdfText}\n</conteudo_pdf_extraido>\nATENÇÃO: O texto completo do PDF foi extraído acima. Leia todos os dados reais do documento (Beneficiário/Fornecedor, Pagador/Aluno/Descrição, Valor, Vencimento, Número do Documento/Nosso Número/Número do Boleto e Linha Digitável) e responda normalmente.`
+      : '',
+    audioTranscript ? `\n\n<transcricao_audio>\n${audioTranscript}\n</transcricao_audio>` : '',
+  ].filter(Boolean).join('');
 
   // ── MOTOR 1 (PRINCIPAL): DeepSeek V3 (deepseek-chat) — raciocínio superior, rápido (~2–3s) e preciso ──
-  // Mídia (áudio/foto/PDF) vai direto para o Gemini (multimodal nativo + ferramentas).
-  if (deepseekKey && !media?.dataBase64) {
+  // PDFs com texto extraído localmente vão direto pro DeepSeek V3 (evita 503/504 do Gemini e responde em ~2s).
+  // Apenas fotos, áudios e PDFs escaneados sem texto precisam ir direto pro Gemini multimodal.
+  const canUseDeepSeek = Boolean(deepseekKey) && (!media?.dataBase64 || hasUsablePdfText);
+  if (canUseDeepSeek) {
     try {
       const dsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
       const openAiTools = toOpenAiTools(allowedDecls);
@@ -1920,9 +1975,8 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     ? [...new Set([
         process.env.GEMINI_MODEL,
         'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
         'gemini-flash-latest',
-        'gemini-flash-lite-latest',
-        'gemini-3.5-flash',
       ].filter(Boolean))]
     : [];
 
@@ -2007,7 +2061,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   }
 
   if (!answer) {
-    answer = buildFallbackAnswer(snapshot, lastErrorMsg);
+    answer = buildFallbackAnswer(snapshot, lastErrorMsg, mediaKind);
     usedModel = 'local-sql-fallback';
   }
 

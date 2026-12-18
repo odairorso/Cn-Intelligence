@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { jsPDF } from 'jspdf';
 import {
   decodeLinhaDigitavelBoleto,
+  extractPdfTextFromBase64,
   hasExplicitUserWriteConfirmation,
 } from '../api/_handlers/aiAssistant.js';
 import { splitTelegramChunks } from '../api/_handlers/telegram.js';
@@ -50,4 +52,18 @@ test('splitTelegramChunks divide respostas longas sem perder conteúdo', () => {
   const joined = chunks.join('\n').replace(/\s+/g, ' ').trim();
   const original = longText.replace(/\s+/g, ' ').trim();
   assert.equal(joined, original);
+});
+
+test('extractPdfTextFromBase64 extrai texto de PDF de boleto localmente sem depender do Gemini', async () => {
+  const doc = new jsPDF();
+  doc.text('Beneficiario: EDITORA E DISTRIBUIDORA EDUCACIONAL SA', 10, 20);
+  doc.text('Pagador: RODRIGO DE OLIVEIRA MALVINO', 10, 30);
+  doc.text('Valor: 79,00 Vencimento: 20/12/2026 Nosso Numero: 78008278809', 10, 40);
+  const base64 = Buffer.from(doc.output('arraybuffer')).toString('base64');
+
+  const extracted = await extractPdfTextFromBase64(base64);
+  assert.match(extracted, /EDITORA E DISTRIBUIDORA EDUCACIONAL SA/i);
+  assert.match(extracted, /RODRIGO DE OLIVEIRA MALVINO/i);
+  assert.match(extracted, /78008278809/);
+  assert.equal(await extractPdfTextFromBase64(''), '');
 });
