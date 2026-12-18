@@ -34,6 +34,11 @@ import {
   extractBoletoData,
   type PdfImportDraft
 } from './lib/boletoParser';
+import {
+  reconstructPdfLinesFromItems,
+  parseFolhaLiquidosText,
+  type FolhaPdfParsed
+} from './lib/folhaPdfParser';
 
 // pdf.js (~1 MB) e read-excel-file só são usados ao importar arquivos.
 // Carregados sob demanda para não pesar no boot do sistema.
@@ -88,6 +93,7 @@ const EditBankModal = lazy(() => import('./modals/EditBankModal'));
 const TransferModal = lazy(() => import('./modals/TransferModal'));
 const SupplierDetailModal = lazy(() => import('./modals/SupplierDetailModal'));
 const BoletoImportModal = lazy(() => import('./modals/BoletoImportModal'));
+const FolhaPdfImportModal = lazy(() => import('./modals/FolhaPdfImportModal'));
 const NewSupplierModal = lazy(() => import('./modals/NewSupplierModal'));
 const EditSupplierModal = lazy(() => import('./modals/EditSupplierModal'));
 
@@ -240,10 +246,13 @@ export default function App() {
   const [pdfExtractedRows, setPdfExtractedRows] = useState<PdfImportDraft[]>([]);
   const [isProcessingPdf, setIsProcessingPdf] = useState(false);
   const [isSavingPdfImport, setIsSavingPdfImport] = useState(false);
+  const [folhaPdfData, setFolhaPdfData] = useState<{ fileName: string; parsed: FolhaPdfParsed } | null>(null);
+  const [isProcessingFolhaPdf, setIsProcessingFolhaPdf] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const folhaPdfInputRef = useRef<HTMLInputElement>(null);
 
   const currentBrandLogo = brandLogo || defaultBrandLogo;
 
@@ -842,6 +851,54 @@ export default function App() {
       showNotification(msg, isDuplicate ? 'info' : 'error');
     } finally {
       setIsSavingPdfImport(false);
+    }
+  };
+
+  const handleFolhaPdfUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setIsProcessingFolhaPdf(true);
+    try {
+      showNotification('Lendo relatório de folha PDF...', 'info');
+      const [, pdfjsLib] = await Promise.all([
+        Promise.all([
+          safeSuppliers.length ? Promise.resolve() : fetchSuppliers(true),
+          safeBanks.length ? Promise.resolve() : fetchBanks(true),
+          safeContasContabeis.length ? Promise.resolve() : fetchContasContabeis(true),
+          safeCentrosCusto.length ? Promise.resolve() : fetchCentrosCusto(true),
+        ]),
+        loadPdfJs(),
+      ]);
+
+      const buffer = await file.arrayBuffer();
+      const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
+      const pagesLines: string[] = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        const page = await doc.getPage(p);
+        const content = await page.getTextContent();
+        const lines = reconstructPdfLinesFromItems(content.items as any[]);
+        pagesLines.push(...lines);
+      }
+
+      const fullText = pagesLines.join('\n');
+      const parsed = parseFolhaLiquidosText(fullText);
+
+      if (parsed.itens.length === 0) {
+        showNotification(
+          'Não foram encontrados funcionários com valores líquidos neste PDF. Verifique se é um Relatório de Líquidos com texto selecionável.',
+          'error'
+        );
+        return;
+      }
+
+      setFolhaPdfData({ fileName: file.name, parsed });
+    } catch (error: any) {
+      console.error('Error reading folha PDF:', error);
+      showNotification(error?.message || 'Erro ao ler o PDF da folha de pagamento.', 'error');
+    } finally {
+      setIsProcessingFolhaPdf(false);
+      if (folhaPdfInputRef.current) folhaPdfInputRef.current.value = '';
     }
   };
 
@@ -1756,6 +1813,25 @@ export default function App() {
 
           {/* Actions */}
           <div className="flex flex-wrap gap-3">
+            {(activeTab === 'lancamentos' || activeTab === 'folha') && (
+              <>
+                <button
+                  onClick={() => folhaPdfInputRef.current?.click()}
+                  disabled={isProcessingFolhaPdf}
+                  className="bg-emerald-500/15 text-emerald-400 px-4 py-2 rounded-sm text-sm font-bold flex items-center gap-2 hover:bg-emerald-500/25 transition border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isProcessingFolhaPdf ? <Loader2 size={18} className="animate-spin" /> : <FileUp size={18} />}
+                  Importar Folha PDF
+                </button>
+                <input
+                  type="file"
+                  ref={folhaPdfInputRef}
+                  onChange={handleFolhaPdfUpload}
+                  accept="application/pdf"
+                  className="hidden"
+                />
+              </>
+            )}
             {activeTab === 'lancamentos' && (
               <>
                 <button
@@ -2579,6 +2655,31 @@ export default function App() {
             setPdfExtractedRows([]);
           }}
           onConfirm={handleConfirmPdfImport}
+        />
+      )}
+
+      {folhaPdfData && (
+        <FolhaPdfImportModal
+          fileName={folhaPdfData.fileName}
+          parsed={folhaPdfData.parsed}
+          suppliers={safeSuppliers}
+          banks={safeBanks}
+          contasContabeis={safeContasContabeis}
+          centrosCusto={safeCentrosCusto}
+          companyOptions={safeCompanyOptions}
+          onClose={() => setFolhaPdfData(null)}
+          onSuccess={async ({ createdSuppliers, createdTxs, blockedTxs }) => {
+            setFolhaPdfData(null);
+            await Promise.all([
+              fetchSuppliers(true),
+              fetchTransactions(),
+              fetchStats(),
+            ]);
+            const parts: string[] = [`${createdTxs} lançamento(s) da folha importado(s)`];
+            if (createdSuppliers > 0) parts.push(`${createdSuppliers} fornecedor(es) cadastrado(s)`);
+            if (blockedTxs > 0) parts.push(`${blockedTxs} já existente(s) ignorado(s)`);
+            showNotification(parts.join(' · ') + '.', 'success');
+          }}
         />
       )}
 
