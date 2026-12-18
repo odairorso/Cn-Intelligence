@@ -639,16 +639,18 @@ const READ_TOOL_DECLARATIONS = [
 const WRITE_TOOL_DECLARATIONS = [
   {
     name: 'baixar_lancamento',
-    description: 'Registra o pagamento ou recebimento (baixa) de um boleto/lançamento em aberto (PENDENTE ou VENCIDO), marcando como PAGO com banco e data de pagamento. Primeiro use buscar_lancamentos para confirmar o ID exato do título em aberto!',
+    description: 'Registra o pagamento ou recebimento (baixa) de um boleto/lançamento em aberto (PENDENTE ou VENCIDO), marcando como PAGO com banco e data de pagamento. Pode receber o UUID `id` OU `fornecedor` + `valor` (útil quando o usuário confirma em uma segunda mensagem)!',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        id: { type: Type.STRING, description: 'UUID exato do lançamento obtido via buscar_lancamentos.' },
-        banco: { type: Type.STRING, description: 'Nome do banco onde foi pago/recebido (use um nome exato de bancosAtivos, ex: Sicredi CN, BB UNOPAR).' },
-        data_pagamento: { type: Type.STRING, description: 'Data do pagamento/recebimento no formato YYYY-MM-DD (ex: 2026-12-18).' },
+        id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e/ou valor).' },
+        fornecedor: { type: Type.STRING, description: 'Nome do fornecedor do lançamento a baixar (ex: ANDERSON DA CRUZ DE MATOS).' },
+        valor: { type: Type.NUMBER, description: 'Valor exato em reais do lançamento a baixar (ex: 600).' },
+        banco: { type: Type.STRING, description: 'Nome do banco onde foi pago/recebido (use um nome de bancosAtivos, ex: Sicredi CN, BB UNOPAR).' },
+        data_pagamento: { type: Type.STRING, description: 'Data do pagamento/recebimento no formato YYYY-MM-DD (ex: 2026-12-16).' },
         juros: { type: Type.NUMBER, description: 'Juros (positivo) ou desconto (negativo) opcional. Padrão 0.' },
       },
-      required: ['id', 'banco', 'data_pagamento'],
+      required: ['banco', 'data_pagamento'],
     },
   },
   {
@@ -927,21 +929,77 @@ async function executeAgentTool(call, uid, role, artifacts) {
     };
   }
 
+  const resolveBankName = async (rawBank) => {
+    const clean = String(rawBank || '').trim();
+    if (!clean) return '';
+    const activeBanks = await safeQuery(sql`SELECT nome FROM banks WHERE uid = ${uid} AND ativo = true ORDER BY nome ASC`, []);
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const target = norm(clean);
+    const exact = activeBanks.find((b) => norm(b.nome) === target);
+    if (exact) return exact.nome;
+    const partial = activeBanks.filter((b) => norm(b.nome).includes(target) || target.includes(norm(b.nome)));
+    if (partial.length === 1) return partial[0].nome;
+    return clean;
+  };
+
   if (name === 'baixar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode dar baixa em lançamentos.' };
-    const id = String(args.id || '').trim();
-    const banco = String(args.banco || '').trim();
+    const rawId = String(args.id || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const fornecedorArg = String(args.fornecedor || '').trim();
+    const valorArg = args.valor !== undefined && args.valor !== null && args.valor !== '' ? Number(args.valor) : null;
+    const banco = await resolveBankName(args.banco);
     const dataPag = String(args.data_pagamento || '').trim();
     const juros = Number(args.juros || 0);
-    if (!id || !banco || !/^\d{4}-\d{2}-\d{2}$/.test(dataPag)) {
-      return { ok: false, error: 'ID, banco e data_pagamento (YYYY-MM-DD) são obrigatórios.' };
+    if (!banco || !/^\d{4}-\d{2}-\d{2}$/.test(dataPag)) {
+      return { ok: false, error: 'Banco e data_pagamento (YYYY-MM-DD) são obrigatórios.' };
     }
 
-    const existing = isAdmin
-      ? await sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo FROM transactions WHERE id = ${id} AND (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
-      : await sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo FROM transactions WHERE id = ${id} AND uid = ${uid} AND deleted_at IS NULL`;
-    if (existing.length === 0) return { ok: false, error: 'Lançamento não encontrado.' };
-    if (existing[0].status === 'PAGO') return { ok: false, error: 'Este lançamento já está marcado como PAGO.' };
+    let targetRow = null;
+    const scopeSql = isAdmin
+      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
+      : sql`uid = ${uid} AND deleted_at IS NULL`;
+
+    if (isUuid) {
+      const byId = await safeQuery(
+        sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento FROM transactions WHERE id = ${rawId} AND ${scopeSql}`,
+        []
+      );
+      if (byId.length > 0) targetRow = byId[0];
+    }
+
+    // Fallback inteligente: localiza título em aberto por fornecedor e/ou valor quando o UUID não foi preservado no histórico
+    if (!targetRow && (fornecedorArg || (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0))) {
+      let findWhere = sql`${scopeSql} AND status != 'PAGO' AND pagamento IS NULL AND tipo != 'TRANSFERENCIA'`;
+      if (fornecedorArg) {
+        const fLike = `%${fornecedorArg}%`;
+        findWhere = sql`${findWhere} AND (
+          immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike})
+          OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike})
+          OR (length(${fornecedorArg}) >= 4 AND word_similarity(immutable_unaccent(${fornecedorArg}), immutable_unaccent(fornecedor)) >= 0.50)
+        )`;
+      }
+      if (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0) {
+        findWhere = sql`${findWhere} AND ABS(valor - ${valorArg}) < 0.02`;
+      }
+      const candidates = await safeQuery(
+        sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento FROM transactions WHERE ${findWhere} ORDER BY vencimento DESC, created_at DESC LIMIT 5`,
+        []
+      );
+      if (candidates.length === 1) {
+        targetRow = candidates[0];
+      } else if (candidates.length > 1) {
+        return {
+          ok: false,
+          ambiguous: true,
+          error: 'Encontrei mais de 1 lançamento em aberto com esses dados. Confirme qual deles baixar.',
+          candidatos: candidates,
+        };
+      }
+    }
+
+    if (!targetRow) return { ok: false, error: 'Lançamento em aberto não encontrado para dar baixa.' };
+    if (targetRow.status === 'PAGO') return { ok: false, error: 'Este lançamento já está marcado como PAGO.' };
 
     const updated = await sql`
       UPDATE transactions
@@ -952,12 +1010,12 @@ async function executeAgentTool(call, uid, role, artifacts) {
           paid_at = NOW(),
           updated_at = NOW(),
           updated_by = ${uid}
-      WHERE id = ${id}
+      WHERE id = ${targetRow.id}
       RETURNING id, fornecedor, descricao, empresa, tipo, valor, juros, status, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`;
 
     await safeQuery(sql`
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
-      VALUES (${uid}, 'AI_BAIXA', 'transactions', ${String(id)}, ${JSON.stringify(existing[0])}, ${JSON.stringify(updated[0])})
+      VALUES (${uid}, 'AI_BAIXA', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
     `, []);
     return { ok: true, baixado: updated[0] };
   }
@@ -971,7 +1029,7 @@ async function executeAgentTool(call, uid, role, artifacts) {
     const empresa = String(args.empresa || 'CN').trim() || 'CN';
     const vencimento = String(args.vencimento || '').trim();
     const status = String(args.status || 'PENDENTE').toUpperCase() === 'PAGO' ? 'PAGO' : 'PENDENTE';
-    const banco = String(args.banco || '').trim() || null;
+    const banco = (await resolveBankName(args.banco)) || null;
     const dataPag = status === 'PAGO'
       ? (/^\d{4}-\d{2}-\d{2}$/.test(String(args.data_pagamento || '')) ? String(args.data_pagamento) : vencimento)
       : null;
@@ -1127,7 +1185,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '4. SEJA MUITO INTELIGENTE NAS BUSCAS: você pode buscar por qualquer coisa (fornecedor, descrição, conta contábil, banco, empresa, período). O parâmetro `termo` já varre fornecedor (com tolerância a erros de digitação), descrição, conta contábil, centro de custo e banco ao mesmo tempo! Se o usuário citar uma empresa específica (ex: CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí — confira `empresasExistentes`), passe `empresa`. Se ele não especificar empresa (ou falar "de tudo" / "todas"), deixe `empresa` vazio e mostre o resumo `por_empresa`. Se uma busca retornar 0 resultados, tente automaticamente uma 2ª busca com filtro mais amplo (ex: sem `empresa` ou usando sinônimo como "Energia" para "luz", "Água" para "Sanesul", "Folha" para "salário") antes de responder!',
     '5. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '6. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '7. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Para dar baixa em um boleto existente: primeiro confira `proximos7Dias` no snapshot (que já traz o `id` dos títulos pendentes de hoje e dos próximos 7 dias!) ou chame `buscar_lancamentos` (com `status: "NAO_PAGO"` e/ou `valor`). Se uma busca com `termo` + `valor` voltar 0 resultados (comum quando o áudio distorce um nome próprio), faça automaticamente uma 2ª busca passando SOMENTE `valor` e `status: "NAO_PAGO"`! Se achar exatamente 1 título correspondente e o usuário já informou banco e data (se não citou data, use `hoje`), execute `baixar_lancamento` imediatamente; se houver mais de 1 título parecido, liste as opções e peça confirmação!',
+    '7. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento` (mesmo sem ter o `id` UUID no histórico, a ferramenta localiza automaticamente o título em aberto!). Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`.',
     '8. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '9. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
   ].join('\n');
