@@ -381,6 +381,20 @@ export const api = {
     return await res.json();
   },
 
+  async updateLotePagamento(
+    lote_pagamento_id: string,
+    data: { pagamento?: string; banco?: string; descricao?: string }
+  ): Promise<{ ok: boolean; updated: number; pagamento?: string; banco?: string; lote_pagamento_descricao?: string }> {
+    if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
+    const res = await fetchWithSecurity(`${API_BASE}?route=transactions-lote-update`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lote_pagamento_id, ...data }),
+    });
+    if (!res.ok) throw await buildHttpError(res, 'Falha ao atualizar lote de pagamento');
+    return await res.json();
+  },
+
   async undoUnifyBatch(id: string): Promise<{
     message?: string;
     removedUnifiedId: string;

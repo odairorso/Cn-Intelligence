@@ -1034,3 +1034,72 @@ export async function handleFixReceitasTipo(req, res) {
     return handleError(res, e, 'transactions.js handleFixReceitasTipo');
   }
 }
+
+// PUT /api?route=transactions-lote-update
+// Atualiza data de pagamento, banco e/ou descrição de todos os lançamentos de um lote agrupado no extrato
+export async function handleUpdateLotePagamento(req, res) {
+  if (req.method !== 'PUT') return res.status(405).json({ error: 'Method not allowed' });
+
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
+  const isAdmin = req.authRole === 'admin';
+
+  const loteId = req.body?.lote_pagamento_id ? String(req.body.lote_pagamento_id).trim() : '';
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(loteId)) {
+    return res.status(400).json({ error: 'ID do lote inválido.' });
+  }
+
+  const fields = [];
+  if (req.body?.pagamento !== undefined) {
+    const pDate = parseDateToPg(req.body.pagamento);
+    if (!pDate) return res.status(400).json({ error: 'Data de pagamento inválida.' });
+    fields.push(sql`pagamento = ${pDate}`);
+  }
+  if (req.body?.banco !== undefined) {
+    const bancoVal = req.body.banco && String(req.body.banco).trim() !== '' ? String(req.body.banco).trim() : null;
+    if (!bancoVal) return res.status(400).json({ error: 'Informe o banco.' });
+    fields.push(sql`banco = ${bancoVal}`);
+  }
+  if (req.body?.descricao !== undefined) {
+    const descVal = String(req.body.descricao || '').trim().slice(0, 255);
+    if (descVal) fields.push(sql`lote_pagamento_descricao = ${descVal}`);
+  }
+
+  if (fields.length === 0) {
+    return res.status(400).json({ error: 'Nenhum campo para atualizar.' });
+  }
+
+  const ownership = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
+  const setClause = fields.reduce((acc, curr, i) => (i === 0 ? curr : sql`${acc}, ${curr}`), sql``);
+
+  try {
+    const rows = await sql`
+      UPDATE transactions
+      SET ${setClause}, updated_at = NOW(), updated_by = ${uid}
+      WHERE ${ownership}
+        AND lote_pagamento_id = ${loteId}::uuid
+        AND deleted_at IS NULL
+      RETURNING id, pagamento, banco, lote_pagamento_descricao
+    `;
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Lote não encontrado.' });
+    }
+    await auditLog(uid, 'UPDATE_LOTE', loteId, null, {
+      updated_count: rows.length,
+      pagamento: req.body?.pagamento,
+      banco: req.body?.banco,
+      descricao: req.body?.descricao,
+    });
+    return res.json({
+      ok: true,
+      updated: rows.length,
+      lote_pagamento_id: loteId,
+      pagamento: rows[0].pagamento ? new Date(rows[0].pagamento).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : undefined,
+      banco: rows[0].banco,
+      lote_pagamento_descricao: rows[0].lote_pagamento_descricao,
+    });
+  } catch (e) {
+    return handleError(res, e, 'transactions.js handleUpdateLotePagamento');
+  }
+}

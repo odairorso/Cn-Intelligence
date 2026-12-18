@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { CreditCard, Edit, Trash2, Plus, X, Loader2, Layers, ChevronDown, ChevronUp } from 'lucide-react';
 import type { Bank, Transaction } from '../types';
 import { api } from '../api';
-import { cn } from '../lib/utils';
+import { cn, toInputDate } from '../lib/utils';
 import { groupBankExtractRows } from '../lib/bankExtractGroups';
 
 interface BancosTabProps {
@@ -25,6 +25,16 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
   const [extractTransactions, setExtractTransactions] = useState<Transaction[]>([]);
   const [loadingExtract, setLoadingExtract] = useState(false);
   const [expandedLotes, setExpandedLotes] = useState<Record<string, boolean>>({});
+  const [editingLote, setEditingLote] = useState<{
+    loteId: string;
+    descricao: string;
+    pagamento: string;
+    banco: string;
+    count: number;
+    total: number;
+  } | null>(null);
+  const [savingLote, setSavingLote] = useState(false);
+  const [loteError, setLoteError] = useState('');
 
   const normalizeName = (name: string) => String(name || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 
@@ -606,17 +616,38 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                                 </td>
                                 {onEditTransaction && (
                                   <td className="p-3 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleBatch();
-                                      }}
-                                      className="p-1 text-emerald-400 hover:bg-emerald-500/15 rounded transition inline-flex items-center justify-center"
-                                      title={isExpanded ? 'Ocultar itens do lote' : 'Expandir itens do lote'}
-                                    >
-                                      {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                                    </button>
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setLoteError('');
+                                          setEditingLote({
+                                            loteId: row.loteId,
+                                            descricao: row.descricao,
+                                            pagamento: toInputDate(row.displayDate),
+                                            banco: currentBank.nome,
+                                            count: row.items.length,
+                                            total: row.totalValor,
+                                          });
+                                        }}
+                                        className="p-1 text-primary hover:bg-primary/15 rounded transition inline-flex items-center justify-center"
+                                        title="Editar data, banco ou descrição deste lote"
+                                      >
+                                        <Edit size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleBatch();
+                                        }}
+                                        className="p-1 text-emerald-400 hover:bg-emerald-500/15 rounded transition inline-flex items-center justify-center"
+                                        title={isExpanded ? 'Ocultar itens do lote' : 'Expandir itens do lote'}
+                                      >
+                                        {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                                      </button>
+                                    </div>
                                   </td>
                                 )}
                               </tr>
@@ -755,6 +786,132 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
           </div>
         );
       })()}
+
+      {editingLote && (
+        <div
+          className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm"
+          onClick={() => !savingLote && setEditingLote(null)}
+        >
+          <div
+            className="glass-card p-6 w-full max-w-md border border-white/15 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-base font-black text-on-surface flex items-center gap-2">
+                  <Layers size={18} className="text-emerald-400" />
+                  Editar Lote no Extrato
+                </h4>
+                <p className="text-xs text-on-surface-variant mt-0.5">
+                  Atualiza todos os <strong>{editingLote.count} lançamentos</strong> deste lote ({editingLote.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingLote}
+                onClick={() => setEditingLote(null)}
+                className="p-1 rounded hover:bg-white/10 text-on-surface-variant"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                  Data de Pagamento (Extrato)
+                </label>
+                <input
+                  type="date"
+                  value={editingLote.pagamento}
+                  onChange={(e) => setEditingLote({ ...editingLote, pagamento: e.target.value })}
+                  className="w-full bg-[#161b2a] border border-white/15 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                  Banco
+                </label>
+                <select
+                  value={editingLote.banco}
+                  onChange={(e) => setEditingLote({ ...editingLote, banco: e.target.value })}
+                  className="w-full bg-[#161b2a] border border-white/15 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
+                >
+                  {banks.filter((b) => b.ativo).map((b) => (
+                    <option key={b.id} value={b.nome}>{b.nome}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
+                  Descrição do Lote no Extrato
+                </label>
+                <input
+                  type="text"
+                  value={editingLote.descricao}
+                  onChange={(e) => setEditingLote({ ...editingLote, descricao: e.target.value })}
+                  className="w-full bg-[#161b2a] border border-white/15 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            {loteError && (
+              <p className="text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {loteError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingLote}
+                onClick={() => setEditingLote(null)}
+                className="px-4 py-2 rounded-lg border border-white/10 text-xs font-bold text-on-surface-variant hover:bg-white/5"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingLote || !editingLote.pagamento || !editingLote.banco}
+                onClick={async () => {
+                  setLoteError('');
+                  setSavingLote(true);
+                  try {
+                    const updated = await api.updateLotePagamento(editingLote.loteId, {
+                      pagamento: editingLote.pagamento,
+                      banco: editingLote.banco,
+                      descricao: editingLote.descricao,
+                    });
+                    setExtractTransactions((prev) =>
+                      prev.map((tx) =>
+                        tx.lote_pagamento_id === editingLote.loteId
+                          ? {
+                              ...tx,
+                              pagamento: updated.pagamento || editingLote.pagamento,
+                              banco: updated.banco || editingLote.banco,
+                              lote_pagamento_descricao: updated.lote_pagamento_descricao || editingLote.descricao,
+                            }
+                          : tx
+                      )
+                    );
+                    setEditingLote(null);
+                  } catch (err: any) {
+                    setLoteError(err?.message || 'Erro ao atualizar lote.');
+                  } finally {
+                    setSavingLote(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-primary text-background text-xs font-black uppercase tracking-wider hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {savingLote && <Loader2 size={13} className="animate-spin" />}
+                Salvar Lote
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
