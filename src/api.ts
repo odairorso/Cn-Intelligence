@@ -383,7 +383,7 @@ export const api = {
 
   async updateLotePagamento(
     lote_pagamento_id: string,
-    data: { pagamento?: string; banco?: string; descricao?: string }
+    data: { pagamento?: string; banco?: string; descricao?: string; desagrupar?: boolean }
   ): Promise<{ ok: boolean; updated: number; pagamento?: string; banco?: string; lote_pagamento_descricao?: string }> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const res = await fetchWithSecurity(`${API_BASE}?route=transactions-lote-update`, {

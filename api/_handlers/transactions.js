@@ -1051,6 +1051,10 @@ export async function handleUpdateLotePagamento(req, res) {
   }
 
   const fields = [];
+  if (req.body?.desagrupar === true) {
+    fields.push(sql`lote_pagamento_id = NULL`);
+    fields.push(sql`lote_pagamento_descricao = NULL`);
+  }
   if (req.body?.pagamento !== undefined) {
     const pDate = parseDateToPg(req.body.pagamento);
     if (!pDate) return res.status(400).json({ error: 'Data de pagamento inválida.' });

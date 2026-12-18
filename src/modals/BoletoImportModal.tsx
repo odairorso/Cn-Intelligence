@@ -1,20 +1,27 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { FileUp } from 'lucide-react';
-import type { ContaContabil, Supplier, Transaction } from '../types';
+import type { Bank, ContaContabil, Supplier, Transaction } from '../types';
 import type { PdfImportDraft } from '../lib/boletoParser';
 import { DialogA11y } from '../components/ui/DialogA11y';
-import { cn, matchesAccountType } from '../lib/utils';
+import { cn, matchesAccountType, todayInputDate } from '../lib/utils';
+
+export interface BoletoPaymentOptions {
+  status: 'PENDENTE' | 'PAGO';
+  banco?: string;
+  pagamento?: string;
+}
 
 interface BoletoImportModalProps {
   rows: PdfImportDraft[];
   companyOptions: string[];
   contasContabeis: ContaContabil[];
   suppliers: Supplier[];
+  banks?: Bank[];
   transactions: Transaction[];
   isSaving: boolean;
   onUpdateRow: (index: number, patch: Partial<PdfImportDraft>) => void;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (paymentOpts?: BoletoPaymentOptions) => void;
 }
 
 /** Modal for reviewing and confirming batch PDF boleto imports before saving. */
@@ -23,12 +30,17 @@ const BoletoImportModal = ({
   companyOptions,
   contasContabeis,
   suppliers,
+  banks = [],
   transactions,
   isSaving,
   onUpdateRow,
   onCancel,
   onConfirm,
 }: BoletoImportModalProps) => {
+  const [importStatus, setImportStatus] = useState<'PENDENTE' | 'PAGO'>('PENDENTE');
+  const [importBanco, setImportBanco] = useState<string>('');
+  const [importPagamento, setImportPagamento] = useState<string>(todayInputDate());
+  const [payError, setPayError] = useState<string>('');
   const supplierSuggestions = useMemo(
     () => [...new Set([...suppliers.map(s => s.nome), ...transactions.map(t => t.fornecedor)])].sort(),
     [suppliers, transactions]
@@ -205,20 +217,85 @@ const BoletoImportModal = ({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-surface-variant flex justify-end gap-3">
-          <button
-            onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/40 transition"
-          >
-            Cancelar
-          </button>
-          <button
-            onClick={onConfirm}
-            disabled={isSaving}
-            className="bg-primary text-background px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest hover:bg-primary-dark transition disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {isSaving ? 'Salvando...' : 'Confirmar Importação'}
-          </button>
+        <div className="px-6 py-4 border-t border-surface-variant space-y-3">
+          <div className="flex flex-wrap items-end gap-3 bg-surface-variant/15 border border-white/10 rounded-xl p-3">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">Status ao Importar</label>
+              <select
+                value={importStatus}
+                onChange={(e) => {
+                  setImportStatus(e.target.value as 'PENDENTE' | 'PAGO');
+                  setPayError('');
+                }}
+                className="bg-[#161b2a] border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-primary"
+              >
+                <option value="PENDENTE">PENDENTE (Em aberto)</option>
+                <option value="PAGO">PAGO (Já quitado)</option>
+              </select>
+            </div>
+            {importStatus === 'PAGO' && (
+              <>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-primary mb-1">Banco *</label>
+                  <select
+                    value={importBanco}
+                    onChange={(e) => {
+                      setImportBanco(e.target.value);
+                      setPayError('');
+                    }}
+                    className="bg-[#161b2a] border border-primary/40 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-primary"
+                  >
+                    <option value="">Selecione o banco...</option>
+                    {banks.filter((b) => b.ativo).map((b) => (
+                      <option key={b.id} value={b.nome}>{b.nome}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">Data de Pagamento *</label>
+                  <input
+                    type="date"
+                    value={importPagamento}
+                    onChange={(e) => setImportPagamento(e.target.value)}
+                    className="bg-[#161b2a] border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-primary"
+                  />
+                </div>
+              </>
+            )}
+            {payError && (
+              <span className="text-xs font-bold text-rose-400">{payError}</span>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-3">
+            <button
+              onClick={onCancel}
+              className="px-4 py-2 rounded-lg text-sm font-bold text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/40 transition"
+            >
+              Cancelar
+            </button>
+            <button
+              onClick={() => {
+                if (importStatus === 'PAGO' && !importBanco) {
+                  setPayError('Selecione o Banco para importar como PAGO.');
+                  return;
+                }
+                if (importStatus === 'PAGO' && !importPagamento) {
+                  setPayError('Informe a data de pagamento.');
+                  return;
+                }
+                onConfirm(
+                  importStatus === 'PAGO'
+                    ? { status: 'PAGO', banco: importBanco, pagamento: importPagamento }
+                    : { status: 'PENDENTE' }
+                );
+              }}
+              disabled={isSaving}
+              className="bg-primary text-background px-5 py-2 rounded-lg text-sm font-black uppercase tracking-widest hover:bg-primary-dark transition disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isSaving ? 'Salvando...' : (importStatus === 'PAGO' ? 'Importar e Baixar' : 'Confirmar Importação')}
+            </button>
+          </div>
         </div>
       </div>
     </div>

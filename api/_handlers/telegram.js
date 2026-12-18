@@ -28,7 +28,7 @@ async function sendChatAction(botToken, chatId, action = 'typing') {
 
 // Divide respostas longas em blocos para o Telegram (limite de 4096 caracteres por mensagem)
 // em vez de cortar o texto e perder o final da resposta.
-function splitTelegramChunks(text, maxLen = 3500) {
+export function splitTelegramChunks(text, maxLen = 3500) {
   const s = String(text || '');
   if (s.length <= maxLen) return [s];
   const chunks = [];
@@ -172,6 +172,25 @@ export async function handleTelegramWebhook(req, res) {
         const first = processedUpdateIds.values().next().value;
         if (first) processedUpdateIds.delete(first);
       }
+      // Deduplicação persistente entre instâncias serverless da Vercel
+      const updateIdNum = Number(update.update_id);
+      if (Number.isSafeInteger(updateIdNum)) {
+        try {
+          const claimed = await sql`
+            INSERT INTO telegram_processed_updates (update_id)
+            VALUES (${updateIdNum})
+            ON CONFLICT (update_id) DO NOTHING
+            RETURNING update_id
+          `;
+          if (claimed.length === 0) {
+            return res.status(200).json({ ok: true, duplicate_ignored: true });
+          }
+          // Limpeza oportunista de registros antigos (> 7 dias) sem bloquear resposta
+          sql`DELETE FROM telegram_processed_updates WHERE created_at < NOW() - INTERVAL '7 days'`.catch?.(() => {});
+        } catch (dedupErr) {
+          console.warn('[telegram] Dedup persistente fallback memória:', dedupErr?.message || dedupErr);
+        }
+      }
     }
     const msg = update.message || update.edited_message;
     if (!msg || !msg.chat?.id) {
@@ -197,7 +216,10 @@ export async function handleTelegramWebhook(req, res) {
       return res.status(200).json({ ok: true, blocked: true });
     }
 
-    if (text === '/limpar') {
+    const cmd = text.toLowerCase();
+    const uid = process.env.APP_UID || 'odair';
+
+    if (cmd === '/limpar') {
       try {
         await sql`DELETE FROM telegram_messages WHERE chat_id = ${chatId}`;
       } catch { /* ignore */ }
@@ -205,20 +227,121 @@ export async function handleTelegramWebhook(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    if (text === '/start' || text === '/ajuda') {
+    if (cmd === '/saldos') {
+      const banksRows = await sql`
+        SELECT
+          b.nome,
+          COALESCE(b.limite, 0)::numeric AS limite,
+          (COALESCE(b.saldo, 0) + COALESCE((
+            SELECT SUM(
+              CASE
+                WHEN t.valor = 'NaN'::numeric THEN 0
+                WHEN t.tipo = 'RECEITA' THEN (t.valor + COALESCE(t.juros, 0))
+                WHEN t.tipo = 'DESPESA' THEN -(t.valor + COALESCE(t.juros, 0))
+                WHEN t.tipo = 'TRANSFERENCIA' THEN t.valor
+                ELSE -(t.valor + COALESCE(t.juros, 0))
+              END
+            )
+            FROM transactions t
+            WHERE t.uid = b.uid AND t.deleted_at IS NULL AND t.status = 'PAGO'
+              AND regexp_replace(upper(coalesce(t.banco, '')), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(coalesce(b.nome, '')), '[^A-Z0-9]', '', 'g')
+          ), 0))::numeric AS saldo_atual
+        FROM banks b
+        WHERE b.uid = ${uid} AND b.ativo = true
+        ORDER BY b.nome ASC
+      `;
+      const total = banksRows.reduce((acc, b) => acc + Number(b.saldo_atual || 0), 0);
+      const out = ['🏦 **Saldos Atuais dos Bancos:**', ''];
+      for (const b of banksRows) {
+        const val = Number(b.saldo_atual || 0);
+        const lim = Number(b.limite || 0);
+        out.push(`• **${b.nome}:** ${fmtBRL(val)}${val < 0 ? ' ⚠️' : ''}${lim > 0 ? ` (Limite: ${fmtBRL(lim)})` : ''}`);
+      }
+      out.push('', `📊 **Saldo Total Consolidado:** ${fmtBRL(total)}`);
+      await sendTelegramMessage(botToken, chatId, out.join('\n'));
+      return res.status(200).json({ ok: true });
+    }
+
+    if (cmd === '/hoje') {
+      const localNow = new Date(Date.now() - 4 * 60 * 60 * 1000);
+      const todayIso = localNow.toISOString().slice(0, 10);
+      const todayBr = `${todayIso.slice(8, 10)}/${todayIso.slice(5, 7)}/${todayIso.slice(0, 4)}`;
+      const rows = await sql`
+        SELECT fornecedor, empresa, valor::numeric AS valor, tipo
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo != 'TRANSFERENCIA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento = ${todayIso}
+        ORDER BY tipo ASC, valor DESC
+        LIMIT 25
+      `;
+      const pagar = rows.filter((r) => r.tipo !== 'RECEITA');
+      const receber = rows.filter((r) => r.tipo === 'RECEITA');
+      const totPagar = pagar.reduce((a, r) => a + Number(r.valor || 0), 0);
+      const totReceber = receber.reduce((a, r) => a + Number(r.valor || 0), 0);
+      const out = [`📅 **Vencimentos de HOJE (${todayBr})**`, ''];
+      out.push(`🔴 **A Pagar (${pagar.length}):** ${fmtBRL(totPagar)}`);
+      for (const r of pagar.slice(0, 12)) out.push(`• ${r.fornecedor} (${r.empresa || 'CN'}): ${fmtBRL(r.valor)}`);
+      if (pagar.length === 0) out.push('• Nenhum boleto a pagar hoje ✅');
+      if (receber.length > 0) {
+        out.push('', `🟢 **A Receber (${receber.length}):** ${fmtBRL(totReceber)}`);
+        for (const r of receber.slice(0, 8)) out.push(`• ${r.fornecedor} (${r.empresa || 'CN'}): ${fmtBRL(r.valor)}`);
+      }
+      await sendTelegramMessage(botToken, chatId, out.join('\n'));
+      return res.status(200).json({ ok: true });
+    }
+
+    if (cmd === '/vencidos') {
+      const localNow = new Date(Date.now() - 4 * 60 * 60 * 1000);
+      const todayIso = localNow.toISOString().slice(0, 10);
+      const [totRow, items] = await Promise.all([
+        sql`
+          SELECT COUNT(*)::int AS qtd, COALESCE(SUM(valor), 0)::numeric AS total
+          FROM transactions
+          WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+            AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
+            AND vencimento < ${todayIso}
+        `,
+        sql`
+          SELECT fornecedor, empresa, valor::numeric AS valor, TO_CHAR(vencimento, 'DD/MM/YYYY') AS venc
+          FROM transactions
+          WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+            AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
+            AND vencimento < ${todayIso}
+          ORDER BY vencimento DESC, valor DESC
+          LIMIT 15
+        `,
+      ]);
+      const out = [
+        `🔴 **Títulos Vencidos a Pagar (${totRow[0]?.qtd || 0}):** ${fmtBRL(totRow[0]?.total)}`,
+        '',
+      ];
+      for (const r of items) {
+        out.push(`• ${r.venc} | ${r.fornecedor} (${r.empresa || 'CN'}): ${fmtBRL(r.valor)}`);
+      }
+      if (items.length === 0) out.push('Nenhum boleto vencido em aberto ✅');
+      await sendTelegramMessage(botToken, chatId, out.join('\n'));
+      return res.status(200).json({ ok: true });
+    }
+
+    if (cmd === '/start' || cmd === '/ajuda') {
       await sendTelegramMessage(
         botToken,
         chatId,
         [
           'Olá! Sou o **Agente CN Financeiro** conectado em tempo real ao seu banco.',
           '',
-          'O que você pode fazer da rua:',
-          '• **Texto ou Áudio de voz:** pergunte saldos, boletos, folha, fornecedores ou DRE',
-          '• **Foto ou PDF de boleto:** encaminhe aqui que eu leio e lanço após seu OK',
-          '• **Baixa e Lançamentos:** "Dá baixa na Energisa hoje no Sicredi CN"',
+          '⚡ **Atalhos instantâneos (<1s):**',
+          '• **/saldos** — saldo atual de todos os bancos',
+          '• **/hoje** — boletos vencendo hoje',
+          '• **/vencidos** — títulos em atraso',
+          '• **/limpar** — zerar memória da conversa',
+          '',
+          '🤖 **Comandos livres (Texto, Áudio, Foto ou PDF):**',
+          '• **Consultas e Projeções:** "Projeta fluxo de caixa 30 dias", "Quanto gastei por categoria"',
+          '• **Foto/PDF ou linha digitável:** encaminhe aqui que eu leio e lanço após seu OK',
+          '• **Baixa, Edição ou Estorno:** "Dá baixa na Energisa hoje no Sicredi CN"',
           '• **Relatório PDF:** "Faz relatório em PDF da folha do CN em dezembro"',
-          '• **Anomalias:** "Tem algum gasto fora do padrão ou boleto duplicado?"',
-          '• **/limpar** para zerar a memória da conversa',
         ].join('\n')
       );
       return res.status(200).json({ ok: true });
@@ -273,7 +396,6 @@ export async function handleTelegramWebhook(req, res) {
     }
 
     await sendChatAction(botToken, chatId, 'typing');
-    const uid = process.env.APP_UID || 'odair';
     const history = await loadRecentHistory(chatId);
 
     const stopTyping = startTypingLoop(botToken, chatId);
@@ -344,7 +466,7 @@ export async function handleTelegramDailySummary(req, res) {
     const next7Iso = next7Date.toISOString().slice(0, 10);
     const todayBr = `${todayIso.slice(8, 10)}/${todayIso.slice(5, 7)}/${todayIso.slice(0, 4)}`;
 
-    const [dueToday, overdueYesterday, overdueTotal, next7Total, banksRows, dupRows] = await Promise.all([
+    const [dueToday, overdueYesterday, overdueTotal, next7Total, next7Receitas, receivedYesterday, banksRows, dupRows] = await Promise.all([
       sql`
         SELECT fornecedor, empresa, valor::numeric AS valor, tipo
         FROM transactions
@@ -374,6 +496,20 @@ export async function handleTelegramDailySummary(req, res) {
         WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
           AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
           AND vencimento >= ${todayIso} AND vencimento <= ${next7Iso}
+      `,
+      sql`
+        SELECT COALESCE(SUM(valor), 0)::numeric AS total, COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo = 'RECEITA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento >= ${todayIso} AND vencimento <= ${next7Iso}
+      `,
+      sql`
+        SELECT COALESCE(SUM(valor + COALESCE(juros, 0)), 0)::numeric AS total, COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo = 'RECEITA' AND status = 'PAGO'
+          AND pagamento = ${yesterdayIso}
       `,
       sql`
         SELECT
@@ -434,9 +570,15 @@ export async function handleTelegramDailySummary(req, res) {
       lines.push('', `⚠️ **Venceram ONTEM sem baixa:** ${yQtd} título(s) (${fmtBRL(yTot)})`);
     }
 
+    const recYestQtd = Number(receivedYesterday[0]?.qtd || 0);
+    const recYestTot = Number(receivedYesterday[0]?.total || 0);
+    if (recYestQtd > 0) {
+      lines.push('', `💚 **Recebido ONTEM:** ${fmtBRL(recYestTot)} (${recYestQtd} lançamentos)`);
+    }
+
     lines.push(
       '',
-      `📆 **Próximos 7 dias a pagar:** ${fmtBRL(next7Total[0]?.total)} (${next7Total[0]?.qtd || 0} lançamentos)`,
+      `📆 **Próximos 7 dias:** A Pagar ${fmtBRL(next7Total[0]?.total)} (${next7Total[0]?.qtd || 0}) | A Receber ${fmtBRL(next7Receitas[0]?.total)} (${next7Receitas[0]?.qtd || 0})`,
       `🔴 **Total vencido acumulado:** ${fmtBRL(overdueTotal[0]?.total)} (${overdueTotal[0]?.qtd || 0} lançamentos)`
     );
 

@@ -726,6 +726,27 @@ const READ_TOOL_DECLARATIONS = [
       },
     },
   },
+  {
+    name: 'projetar_fluxo_caixa',
+    description: 'Projeta o fluxo de caixa para os próximos 30, 60 ou 90 dias somando saldo bancário atual, receitas/despesas em aberto agendadas e recorrências ativas.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        dias: { type: Type.INTEGER, description: 'Horizonte em dias: 30, 60 ou 90 (padrão 30).' },
+        empresa: { type: Type.STRING, description: 'Opcional: filtrar lançamentos e recorrências por empresa (CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí).' },
+      },
+    },
+  },
+  {
+    name: 'consultar_recorrencias',
+    description: 'Lista os lançamentos recorrentes ativos cadastrados no sistema (aluguéis, internet, mensalidades fixas) e seus totais mensais.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        empresa: { type: Type.STRING, description: 'Opcional: filtrar por empresa.' },
+      },
+    },
+  },
 ];
 
 const WRITE_TOOL_DECLARATIONS = [
@@ -807,9 +828,39 @@ const WRITE_TOOL_DECLARATIONS = [
       required: ['fornecedor', 'descricao', 'valor', 'dia_vencimento', 'tipo'],
     },
   },
+  {
+    name: 'estornar_baixa',
+    description: 'Desfaz/estorna o pagamento de um lançamento marcado como PAGO, voltando-o para PENDENTE (limpa banco e data de pagamento). Exige confirmação explícita do usuário.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e valor).' },
+        fornecedor: { type: Type.STRING, description: 'Nome do fornecedor do lançamento pago.' },
+        valor: { type: Type.NUMBER, description: 'Valor exato em reais do lançamento pago.' },
+      },
+    },
+  },
+  {
+    name: 'editar_lancamento',
+    description: 'Edita campos de um lançamento existente (valor, vencimento, descrição, empresa, conta_contabil_id ou numero_boleto). Exige confirmação explícita do usuário.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e valor_atual).' },
+        fornecedor: { type: Type.STRING, description: 'Nome do fornecedor para localizar o lançamento quando sem UUID.' },
+        valor_atual: { type: Type.NUMBER, description: 'Valor atual do lançamento para localizar sem ambiguidade.' },
+        novo_valor: { type: Type.NUMBER, description: 'Novo valor em reais (opcional).' },
+        novo_vencimento: { type: Type.STRING, description: 'Nova data de vencimento YYYY-MM-DD (opcional).' },
+        nova_descricao: { type: Type.STRING, description: 'Nova descrição (opcional).' },
+        nova_empresa: { type: Type.STRING, description: 'Nova empresa (opcional).' },
+        numero_boleto: { type: Type.STRING, description: 'Número do documento/boleto (opcional).' },
+        conta_contabil_id: { type: Type.INTEGER, description: 'Novo ID de conta contábil (opcional).' },
+      },
+    },
+  },
 ];
 
-function hasExplicitUserWriteConfirmation(userMessage, actionType) {
+export function hasExplicitUserWriteConfirmation(userMessage, actionType) {
   const raw = String(userMessage || '').trim();
   if (!raw) return false;
   const norm = raw
@@ -832,6 +883,18 @@ function hasExplicitUserWriteConfirmation(userMessage, actionType) {
     const hasConfirmVerb = /\b(sim|pode|confirma|confirmado|confirmo|baixa|baixar|dar baixa|paguei|quita|quitar|efetua|registra|registrar|ok|beleza|manda ver|faz a baixa|conta\s+\w+|sicredi|bradesco|bb\s|itau|caixa)\b/.test(norm);
     if (looksLikeQuery && !/\b(pode baixar|baixa|dar baixa|sim)\b/.test(norm)) return false;
     return hasConfirmVerb;
+  }
+
+  if (actionType === 'estornar') {
+    const hasUndoVerb = /\b(sim|pode|confirma|estorna|estornar|desfaz|desfazer|reverte|reverter|volta|voltar|tirar baixa|tira a baixa|ok)\b/.test(norm);
+    if (looksLikeQuery && !/\b(pode estornar|estorna|desfaz|sim)\b/.test(norm)) return false;
+    return hasUndoVerb;
+  }
+
+  if (actionType === 'editar') {
+    const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok)\b/.test(norm);
+    if (looksLikeQuery && !/\b(pode editar|altera|muda|corrige|coloca|sim)\b/.test(norm)) return false;
+    return hasEditVerb;
   }
 
   // criar_lancamento
@@ -1053,6 +1116,110 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
     };
   }
 
+  if (name === 'projetar_fluxo_caixa') {
+    const dias = [30, 60, 90].includes(Number(args.dias)) ? Number(args.dias) : 30;
+    const empresaArg = String(args.empresa || '').trim();
+    const scopeSql = isAdmin
+      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
+      : sql`uid = ${uid} AND deleted_at IS NULL`;
+    const empFilter = empresaArg ? sql`AND upper(empresa) = upper(${empresaArg})` : sql``;
+
+    const [saldosBancos, agendados, recorrencias] = await Promise.all([
+      safeQuery(sql`
+        SELECT
+          b.nome,
+          (COALESCE(b.saldo, 0) + COALESCE(SUM(
+            CASE
+              WHEN t.status = 'PAGO' AND (t.tipo = 'RECEITA' OR (t.tipo = 'TRANSFERENCIA' AND t.valor > 0)) THEN ABS(t.valor) + COALESCE(t.juros, 0)
+              WHEN t.status = 'PAGO' AND (t.tipo = 'DESPESA' OR (t.tipo = 'TRANSFERENCIA' AND t.valor < 0)) THEN -(ABS(t.valor) + COALESCE(t.juros, 0))
+              ELSE 0
+            END
+          ), 0))::numeric AS saldo_atual
+        FROM banks b
+        LEFT JOIN transactions t ON t.deleted_at IS NULL
+          AND ${isAdmin ? sql`(t.uid = ${uid} OR t.uid IS NULL)` : sql`t.uid = ${uid}`}
+          AND UPPER(REGEXP_REPLACE(COALESCE(t.banco, ''), '[^a-zA-Z0-9]', '', 'g')) = UPPER(REGEXP_REPLACE(COALESCE(b.nome, ''), '[^a-zA-Z0-9]', '', 'g'))
+        WHERE b.uid = ${uid} AND b.ativo = true
+        GROUP BY b.id, b.nome, b.saldo
+      `, []),
+      safeQuery(sql`
+        SELECT
+          TO_CHAR(vencimento, 'YYYY-MM') AS mes,
+          COALESCE(SUM(CASE WHEN tipo = 'RECEITA' THEN valor ELSE 0 END), 0)::numeric AS receitas_previstas,
+          COALESCE(SUM(CASE WHEN tipo = 'DESPESA' THEN valor ELSE 0 END), 0)::numeric AS despesas_previstas,
+          COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE ${scopeSql}
+          ${empFilter}
+          AND status != 'PAGO' AND pagamento IS NULL
+          AND tipo != 'TRANSFERENCIA'
+          AND vencimento >= CURRENT_DATE
+          AND vencimento <= CURRENT_DATE + (${dias} * INTERVAL '1 day')
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `, []),
+      safeQuery(sql`
+        SELECT tipo, COALESCE(SUM(valor), 0)::numeric AS total_mensal, COUNT(*)::int AS qtd
+        FROM recorrencias
+        WHERE uid = ${uid} AND ativo = true ${empFilter}
+        GROUP BY tipo
+      `, []),
+    ]);
+
+    const saldoAtualTotal = Math.round(saldosBancos.reduce((acc, b) => acc + Number(b.saldo_atual || 0), 0) * 100) / 100;
+    const totalRecAgendado = Math.round(agendados.reduce((acc, r) => acc + Number(r.receitas_previstas || 0), 0) * 100) / 100;
+    const totalDespAgendado = Math.round(agendados.reduce((acc, r) => acc + Number(r.despesas_previstas || 0), 0) * 100) / 100;
+    const mesesFactor = Math.max(1, Math.round(dias / 30));
+    const recMensalRec = Number(recorrencias.find((r) => r.tipo === 'RECEITA')?.total_mensal || 0);
+    const despMensalRec = Number(recorrencias.find((r) => r.tipo === 'DESPESA')?.total_mensal || 0);
+    const saldoProjetadoAgendado = Math.round((saldoAtualTotal + totalRecAgendado - totalDespAgendado) * 100) / 100;
+
+    return {
+      ok: true,
+      horizonte_dias: dias,
+      empresa: empresaArg || 'Todas',
+      saldo_bancario_atual: saldoAtualTotal,
+      agendado_em_aberto: {
+        receitas: totalRecAgendado,
+        despesas: totalDespAgendado,
+        saldo_liquido_periodo: Math.round((totalRecAgendado - totalDespAgendado) * 100) / 100,
+        por_mes: agendados.map((r) => ({
+          mes: r.mes,
+          receitas: Number(r.receitas_previstas || 0),
+          despesas: Number(r.despesas_previstas || 0),
+          qtd: Number(r.qtd || 0),
+        })),
+      },
+      recorrencias_mensais_ativas: {
+        receitas_mensais: recMensalRec,
+        despesas_mensais: despMensalRec,
+        estimativa_horizonte_despesas: Math.round(despMensalRec * mesesFactor * 100) / 100,
+      },
+      saldo_projetado_com_agendados: saldoProjetadoAgendado,
+    };
+  }
+
+  if (name === 'consultar_recorrencias') {
+    const empresaArg = String(args.empresa || '').trim();
+    const empFilter = empresaArg ? sql`AND upper(empresa) = upper(${empresaArg})` : sql``;
+    const rows = await safeQuery(sql`
+      SELECT id, fornecedor, descricao, empresa, tipo, valor, dia_vencimento, frequencia
+      FROM recorrencias
+      WHERE uid = ${uid} AND ativo = true ${empFilter}
+      ORDER BY dia_vencimento ASC, fornecedor ASC
+      LIMIT 40
+    `, []);
+    const totalDesp = rows.filter((r) => r.tipo === 'DESPESA').reduce((a, b) => a + Number(b.valor || 0), 0);
+    const totalRec = rows.filter((r) => r.tipo === 'RECEITA').reduce((a, b) => a + Number(b.valor || 0), 0);
+    return {
+      ok: true,
+      qtd: rows.length,
+      total_despesas_mensal: Math.round(totalDesp * 100) / 100,
+      total_receitas_mensal: Math.round(totalRec * 100) / 100,
+      itens: rows.map((r) => ({ ...r, valor: Number(r.valor || 0) })),
+    };
+  }
+
   const resolveBankName = async (rawBank) => {
     const clean = String(rawBank || '').trim();
     if (!clean) return '';
@@ -1267,6 +1434,135 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
     return { ok: true, recorrencia: rows[0] };
   }
 
+  if (name === 'estornar_baixa') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode estornar baixas.' };
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'estornar')) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'Ação bloqueada: o usuário NÃO confirmou o estorno na mensagem atual. Confirme antes de estornar.',
+      };
+    }
+    const rawId = String(args.id || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const fornecedorArg = String(args.fornecedor || '').trim();
+    const valorArg = args.valor !== undefined && args.valor !== null && args.valor !== '' ? Number(args.valor) : null;
+    const scopeSql = isAdmin
+      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
+      : sql`uid = ${uid} AND deleted_at IS NULL`;
+
+    let targetRow = null;
+    if (isUuid) {
+      const byId = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, banco, empresa FROM transactions WHERE id = ${rawId} AND ${scopeSql}`, []);
+      if (byId.length > 0) targetRow = byId[0];
+    }
+    if (!targetRow && (fornecedorArg || (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0))) {
+      let findWhere = sql`${scopeSql} AND status = 'PAGO' AND tipo != 'TRANSFERENCIA'`;
+      if (fornecedorArg) {
+        const fLike = `%${fornecedorArg}%`;
+        findWhere = sql`${findWhere} AND (immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike}) OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike}))`;
+      }
+      if (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0) {
+        findWhere = sql`${findWhere} AND ABS(valor - ${valorArg}) < 0.02`;
+      }
+      const candidates = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, banco, empresa FROM transactions WHERE ${findWhere} ORDER BY pagamento DESC, updated_at DESC LIMIT 5`, []);
+      if (candidates.length === 1) targetRow = candidates[0];
+      else if (candidates.length > 1) {
+        return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 pagamento com esses dados. Especifique qual deseja estornar.', candidatos: candidates };
+      }
+    }
+    if (!targetRow) return { ok: false, error: 'Lançamento pago não encontrado para estornar.' };
+    if (targetRow.status !== 'PAGO') return { ok: false, error: 'Este lançamento já está em aberto.' };
+
+    const updated = await sql`
+      UPDATE transactions
+      SET status = 'PENDENTE', banco = NULL, pagamento = NULL, paid_at = NULL,
+          lote_pagamento_id = NULL, lote_pagamento_descricao = NULL,
+          updated_at = NOW(), updated_by = ${uid}
+      WHERE id = ${targetRow.id}
+      RETURNING id, fornecedor, descricao, empresa, valor, status, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento`;
+    await safeQuery(sql`
+      INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+      VALUES (${uid}, 'AI_ESTORNO', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
+    `, []);
+    invalidateSnapshotCache(uid);
+    return { ok: true, estornado: updated[0] };
+  }
+
+  if (name === 'editar_lancamento') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode editar lançamentos.' };
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'editar')) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'Ação bloqueada: o usuário NÃO confirmou a edição na mensagem atual. Confirme antes de alterar.',
+      };
+    }
+    const rawId = String(args.id || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const fornecedorArg = String(args.fornecedor || '').trim();
+    const valorAtual = args.valor_atual !== undefined && args.valor_atual !== null && args.valor_atual !== '' ? Number(args.valor_atual) : null;
+    const scopeSql = isAdmin
+      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
+      : sql`uid = ${uid} AND deleted_at IS NULL`;
+
+    let targetRow = null;
+    if (isUuid) {
+      const byId = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, empresa, numero_boleto FROM transactions WHERE id = ${rawId} AND ${scopeSql}`, []);
+      if (byId.length > 0) targetRow = byId[0];
+    }
+    if (!targetRow && (fornecedorArg || (valorAtual !== null && Number.isFinite(valorAtual) && valorAtual > 0))) {
+      let findWhere = sql`${scopeSql} AND tipo != 'TRANSFERENCIA'`;
+      if (fornecedorArg) {
+        const fLike = `%${fornecedorArg}%`;
+        findWhere = sql`${findWhere} AND (immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike}) OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike}))`;
+      }
+      if (valorAtual !== null && Number.isFinite(valorAtual) && valorAtual > 0) {
+        findWhere = sql`${findWhere} AND ABS(valor - ${valorAtual}) < 0.02`;
+      }
+      const candidates = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, empresa, numero_boleto FROM transactions WHERE ${findWhere} ORDER BY created_at DESC LIMIT 5`, []);
+      if (candidates.length === 1) targetRow = candidates[0];
+      else if (candidates.length > 1) {
+        return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 lançamento. Especifique qual editar.', candidatos: candidates };
+      }
+    }
+    if (!targetRow) return { ok: false, error: 'Lançamento não encontrado para edição.' };
+
+    const fields = [];
+    if (args.novo_valor !== undefined && Number.isFinite(Number(args.novo_valor)) && Number(args.novo_valor) > 0) {
+      fields.push(sql`valor = ROUND(${Number(args.novo_valor)}::numeric, 2)`);
+    }
+    if (args.novo_vencimento && /^\d{4}-\d{2}-\d{2}$/.test(String(args.novo_vencimento).trim())) {
+      fields.push(sql`vencimento = ${String(args.novo_vencimento).trim()}`);
+    }
+    if (args.nova_descricao && String(args.nova_descricao).trim()) {
+      fields.push(sql`descricao = ${String(args.nova_descricao).trim().slice(0, 300)}`);
+    }
+    if (args.nova_empresa && String(args.nova_empresa).trim()) {
+      fields.push(sql`empresa = ${String(args.nova_empresa).trim().slice(0, 80)}`);
+    }
+    if (args.numero_boleto !== undefined && String(args.numero_boleto).trim()) {
+      fields.push(sql`numero_boleto = ${String(args.numero_boleto).trim().slice(0, 120)}`);
+    }
+    if (args.conta_contabil_id !== undefined && Number.isInteger(Number(args.conta_contabil_id)) && Number(args.conta_contabil_id) > 0) {
+      fields.push(sql`conta_contabil_id = ${Number(args.conta_contabil_id)}`);
+    }
+    if (fields.length === 0) return { ok: false, error: 'Nenhum campo válido informado para edição.' };
+
+    const setClause = fields.reduce((acc, curr, i) => (i === 0 ? curr : sql`${acc}, ${curr}`), sql``);
+    const updated = await sql`
+      UPDATE transactions
+      SET ${setClause}, updated_at = NOW(), updated_by = ${uid}
+      WHERE id = ${targetRow.id}
+      RETURNING id, fornecedor, descricao, empresa, valor, status, numero_boleto, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento`;
+    await safeQuery(sql`
+      INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+      VALUES (${uid}, 'AI_UPDATE', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
+    `, []);
+    invalidateSnapshotCache(uid);
+    return { ok: true, atualizado: updated[0] };
+  }
+
   return { ok: false, error: `Ferramenta desconhecida: ${name}` };
 }
 
@@ -1293,7 +1589,7 @@ function buildFallbackAnswer(snapshot, reason) {
   ].join('\n');
 }
 
-function decodeLinhaDigitavelBoleto(text) {
+export function decodeLinhaDigitavelBoleto(text) {
   const raw = String(text || '');
   // Captura sequência de linha digitável bancária (47 dígitos com pontos/espaços opcionais)
   const m = raw.match(/(?:\d[\d.\s-]{45,62}\d)/);
@@ -1492,6 +1788,12 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     }
   };
 
+  const agentStartedAt = Date.now();
+  const GLOBAL_DEADLINE_MS = 42_000;
+  const remainingBudget = (capMs) => Math.max(2500, Math.min(capMs, GLOBAL_DEADLINE_MS - (Date.now() - agentStartedAt)));
+  const isOverDeadline = () => (Date.now() - agentStartedAt) >= GLOBAL_DEADLINE_MS;
+  const executedTools = [];
+
   let answer = '';
   let usedModel = '';
   let lastErrorMsg = 'nenhum modelo respondeu';
@@ -1537,6 +1839,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
         let usedTools = false;
         for (let step = 0; step < 4; step++) {
+          if (isOverDeadline()) break;
           const dsResp = await callDeepSeekApi(
             deepseekKey,
             {
@@ -1546,7 +1849,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
               tool_choice: 'auto',
               temperature: 0.1,
             },
-            10000
+            remainingBudget(10000)
           );
 
           const choice = dsResp?.choices?.[0]?.message;
@@ -1561,6 +1864,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
               try {
                 parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
               } catch { /* ignore malformed args */ }
+              executedTools.push(tc.function?.name || 'unknown');
               const out = await executeAgentTool(
                 { name: tc.function?.name, args: parsedArgs },
                 uid,
@@ -1641,6 +1945,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
       // Loop Planeja -> Age -> Corrige (até 4 rodadas de ferramentas)
       for (let step = 0; step < 4; step++) {
+        if (isOverDeadline()) break;
         const contentsPayload = (step === 0 && media?.dataBase64)
           ? [
               { text: currentPrompt },
@@ -1648,7 +1953,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
             ]
           : currentPrompt;
 
-        const callTimeout = media?.dataBase64 ? 14000 : (geminiThinkingBudget > 0 ? 14000 : 10000);
+        const callTimeout = remainingBudget(media?.dataBase64 ? 14000 : (geminiThinkingBudget > 0 ? 14000 : 10000));
         const resp = await generateWithTimeout(modelName, contentsPayload, baseConfig, callTimeout);
 
         const fnCalls = resp?.functionCalls || [];
@@ -1656,6 +1961,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
           usedTools = true;
           const toolResults = [];
           for (const fc of fnCalls) {
+            executedTools.push(fc.name || 'unknown');
             const out = await executeAgentTool(fc, uid, role, artifacts, effectiveUserMessage);
             toolResults.push({ tool: fc.name, args: fc.args, result: out });
           }
@@ -1698,6 +2004,14 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     answer = buildFallbackAnswer(snapshot, lastErrorMsg);
     usedModel = 'local-sql-fallback';
   }
+
+  console.log('[ai-assistant] perf', JSON.stringify({
+    channel,
+    model: usedModel,
+    duration_ms: Date.now() - agentStartedAt,
+    tools: executedTools,
+    media: mediaKind || null,
+  }));
 
   return {
     answer,

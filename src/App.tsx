@@ -740,7 +740,7 @@ export default function App() {
     }
   };
 
-  const handleConfirmPdfImport = async () => {
+  const handleConfirmPdfImport = async (paymentOpts?: { status: 'PENDENTE' | 'PAGO'; banco?: string; pagamento?: string }) => {
     // Guarda contra duplo clique: sem isso, dois cliques criavam duas
     // importações financeiras duplicadas.
     if (isSavingPdfImport) return;
@@ -776,16 +776,17 @@ export default function App() {
           throw new Error(`Data de vencimento inválida: "${row.vencimento}"`);
         }
 
+        const isPaidImport = paymentOpts?.status === 'PAGO' && Boolean(paymentOpts.banco);
         return {
           uid: apiAuth.getUid() || 'guest',
           fornecedor: row.fornecedor,
           descricao: row.descricao || `Importado de boleto PDF (${row.fileName})`,
           empresa: row.empresa || 'CN',
           vencimento: dateVal,
-          pagamento: null as any,
+          pagamento: isPaidImport ? (paymentOpts?.pagamento || todayInputDate()) : (null as any),
           valor: row.valor,
-          status: 'PENDENTE' as TransactionStatus,
-          banco: null as any,
+          status: (isPaidImport ? 'PAGO' : 'PENDENTE') as TransactionStatus,
+          banco: isPaidImport ? (paymentOpts?.banco || null) : (null as any),
           numero_boleto: row.numero_boleto,
           conta_contabil_id: row.conta_contabil_id,
           tipo: row.tipo || 'DESPESA',
@@ -2776,6 +2777,7 @@ export default function App() {
           companyOptions={safeCompanyOptions}
           contasContabeis={safeContasContabeis}
           suppliers={safeSuppliers}
+          banks={safeBanks}
           transactions={safeTransactions}
           isSaving={isSavingPdfImport}
           onUpdateRow={updatePdfRow}

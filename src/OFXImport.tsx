@@ -196,6 +196,7 @@ export function buildOfxImportPayload(row: OFXTransaction, uid: string): Omit<Tr
 export interface OfxDedupIndex {
   fitidSet: Set<string>;
   pagamentoMap: Map<string, Array<{ fornecedor: string }>>;
+  loteKeySet: Set<string>;
 }
 
 /**
@@ -203,11 +204,14 @@ export interface OfxDedupIndex {
  * - FITID extraído da descrição ([OFX:...]) é a prova identitária do movimento;
  * - valor|pagamento|tipo só indexa TÍTULO JÁ BAIXADO (PAGO com data de
  *   pagamento): PENDENTE/VENCIDO é dívida em aberto e não pode engolir o
- *   débito do extrato; PAGO sem data de pagamento não é verificável.
+ *   débito do extrato; PAGO sem data de pagamento não é verificável;
+ * - loteKeySet soma lançamentos agrupados pelo mesmo lote_pagamento_id
+ *   (ex.: folha/férias agrupadas) para evitar duplicidade com o débito único do OFX.
  */
 export function buildOfxDedupIndex(transactions: Transaction[]): OfxDedupIndex {
   const fitidSet = new Set<string>();
   const pagamentoMap = new Map<string, Array<{ fornecedor: string }>>();
+  const loteTotals = new Map<string, { cents: number; pagamento: string; tipo: string; count: number }>();
 
   for (const tx of transactions) {
     const fitidMatch = tx.descricao?.match(/\[OFX:(.*?)\]/);
@@ -216,19 +220,37 @@ export function buildOfxDedupIndex(transactions: Transaction[]): OfxDedupIndex {
     if (tx.status !== 'PAGO' || !tx.pagamento) continue;
 
     const txValue = Number(tx.valor) + Number(tx.juros || 0);
+    const tipo = tx.tipo || 'DESPESA';
     // Chave inclui o tipo para não confundir RECEITA vs DESPESA de mesmo valor
-    const key = `${txValue.toFixed(2)}|${tx.pagamento}|${tx.tipo || 'DESPESA'}`;
+    const key = `${txValue.toFixed(2)}|${tx.pagamento}|${tipo}`;
     if (!pagamentoMap.has(key)) pagamentoMap.set(key, []);
     pagamentoMap.get(key)!.push({ fornecedor: tx.fornecedor });
+
+    const loteId = tx.lote_pagamento_id ? String(tx.lote_pagamento_id).trim() : '';
+    if (loteId) {
+      const curr = loteTotals.get(loteId) || { cents: 0, pagamento: tx.pagamento, tipo, count: 0 };
+      curr.cents += Math.round(Math.abs(txValue) * 100);
+      curr.count += 1;
+      loteTotals.set(loteId, curr);
+    }
   }
 
-  return { fitidSet, pagamentoMap };
+  const loteKeySet = new Set<string>();
+  for (const info of loteTotals.values()) {
+    if (info.count >= 2 && info.cents > 0) {
+      loteKeySet.add(`${(info.cents / 100).toFixed(2)}|${info.pagamento}|${info.tipo}`);
+    }
+  }
+
+  return { fitidSet, pagamentoMap, loteKeySet };
 }
 
 export function isOfxDuplicateRow(row: OFXTransaction, index: OfxDedupIndex): boolean {
   if (index.fitidSet.has(row.fitid)) return true;
 
   const rowKey = `${Math.abs(row.trnamt).toFixed(2)}|${row.dtposted}|${row.tipo || 'DESPESA'}`;
+  if (index.loteKeySet?.has(rowKey)) return true;
+
   const candidates = index.pagamentoMap.get(rowKey);
   if (!candidates) return false;
 

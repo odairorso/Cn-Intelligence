@@ -863,51 +863,80 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
               </p>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex items-center justify-between gap-2 pt-2">
               <button
                 type="button"
                 disabled={savingLote}
-                onClick={() => setEditingLote(null)}
-                className="px-4 py-2 rounded-lg border border-white/10 text-xs font-bold text-on-surface-variant hover:bg-white/5"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={savingLote || !editingLote.pagamento || !editingLote.banco}
                 onClick={async () => {
+                  if (!window.confirm(`Desagrupar os ${editingLote.count} lançamentos deste lote no extrato? Os lançamentos continuarão pagos normalmente, apenas exibidos separados.`)) return;
                   setLoteError('');
                   setSavingLote(true);
                   try {
-                    const updated = await api.updateLotePagamento(editingLote.loteId, {
-                      pagamento: editingLote.pagamento,
-                      banco: editingLote.banco,
-                      descricao: editingLote.descricao,
-                    });
+                    await api.updateLotePagamento(editingLote.loteId, { desagrupar: true });
                     setExtractTransactions((prev) =>
                       prev.map((tx) =>
                         tx.lote_pagamento_id === editingLote.loteId
-                          ? {
-                              ...tx,
-                              pagamento: updated.pagamento || editingLote.pagamento,
-                              banco: updated.banco || editingLote.banco,
-                              lote_pagamento_descricao: updated.lote_pagamento_descricao || editingLote.descricao,
-                            }
+                          ? { ...tx, lote_pagamento_id: null, lote_pagamento_descricao: null }
                           : tx
                       )
                     );
                     setEditingLote(null);
                   } catch (err: any) {
-                    setLoteError(err?.message || 'Erro ao atualizar lote.');
+                    setLoteError(err?.message || 'Erro ao desagrupar lote.');
                   } finally {
                     setSavingLote(false);
                   }
                 }}
-                className="px-4 py-2 rounded-lg bg-primary text-background text-xs font-black uppercase tracking-wider hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5"
+                className="px-3 py-2 rounded-lg border border-amber-500/35 text-amber-300 text-xs font-bold hover:bg-amber-500/10 disabled:opacity-50"
               >
-                {savingLote && <Loader2 size={13} className="animate-spin" />}
-                Salvar Lote
+                Desagrupar Lote
               </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingLote}
+                  onClick={() => setEditingLote(null)}
+                  className="px-4 py-2 rounded-lg border border-white/10 text-xs font-bold text-on-surface-variant hover:bg-white/5"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={savingLote || !editingLote.pagamento || !editingLote.banco}
+                  onClick={async () => {
+                    setLoteError('');
+                    setSavingLote(true);
+                    try {
+                      const updated = await api.updateLotePagamento(editingLote.loteId, {
+                        pagamento: editingLote.pagamento,
+                        banco: editingLote.banco,
+                        descricao: editingLote.descricao,
+                      });
+                      setExtractTransactions((prev) =>
+                        prev.map((tx) =>
+                          tx.lote_pagamento_id === editingLote.loteId
+                            ? {
+                                ...tx,
+                                pagamento: updated.pagamento || editingLote.pagamento,
+                                banco: updated.banco || editingLote.banco,
+                                lote_pagamento_descricao: updated.lote_pagamento_descricao || editingLote.descricao,
+                              }
+                            : tx
+                        )
+                      );
+                      setEditingLote(null);
+                    } catch (err: any) {
+                      setLoteError(err?.message || 'Erro ao atualizar lote.');
+                    } finally {
+                      setSavingLote(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-primary text-background text-xs font-black uppercase tracking-wider hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {savingLote && <Loader2 size={13} className="animate-spin" />}
+                  Salvar Lote
+                </button>
+              </div>
             </div>
           </div>
         </div>
