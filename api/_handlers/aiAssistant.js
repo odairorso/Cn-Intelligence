@@ -814,7 +814,7 @@ const WRITE_TOOL_DECLARATIONS = [
   },
   {
     name: 'criar_recorrencia',
-    description: 'Cadastra um novo modelo de lançamento recorrente mensal (ex: Aluguel, Internet, Energia).',
+    description: 'Cadastra um novo modelo de lançamento recorrente mensal (ex: Aluguel, Internet, Energia). Exige confirmação explícita do usuário.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1412,6 +1412,13 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
 
   if (name === 'criar_recorrencia') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode cadastrar recorrências.' };
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar')) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'Ação bloqueada por segurança: o usuário NÃO confirmou o cadastro da recorrência na mensagem atual. Peça confirmação antes de cadastrar.',
+      };
+    }
     const fornecedor = String(args.fornecedor || '').trim();
     const descricao = String(args.descricao || '').trim();
     const valor = Number(args.valor || 0);
@@ -1690,6 +1697,7 @@ async function callDeepSeekApi(apiKey, payload, timeoutMs = 15000) {
  * Motor Híbrido: DeepSeek V3 (raciocínio + ferramentas + SQL) + Gemini Flash (áudio/foto/PDF e fallback).
  */
 export async function askCnFinancialAgent({ uid, role = 'user', question = '', history = [], channel = 'web', media = null }) {
+  const agentStartedAt = Date.now();
   const isAdmin = role === 'admin';
   const cleanQuestion = String(question || '').trim().slice(0, 1000);
   if (!cleanQuestion && !media) {
@@ -1788,7 +1796,6 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     }
   };
 
-  const agentStartedAt = Date.now();
   const GLOBAL_DEADLINE_MS = 42_000;
   const remainingBudget = (capMs) => Math.max(2500, Math.min(capMs, GLOBAL_DEADLINE_MS - (Date.now() - agentStartedAt)));
   const isOverDeadline = () => (Date.now() - agentStartedAt) >= GLOBAL_DEADLINE_MS;
@@ -1799,109 +1806,108 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   let lastErrorMsg = 'nenhum modelo respondeu';
   const artifacts = { pdf: null };
   let effectiveUserMessage = cleanQuestion;
+  let audioTranscript = '';
+
+  // Áudio: transcreve ANTES do loop de ferramentas para o guard de escrita enxergar o
+  // pedido falado (no caminho multimodal do Gemini o cleanQuestion fica vazio em mensagens de voz).
+  if (media?.dataBase64 && mediaKind === 'audio' && ai) {
+    try {
+      const transcribeResp = await generateWithTimeout(
+        process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+        [
+          { text: 'Transcreva fielmente em português do Brasil o áudio enviado pelo usuário. Retorne APENAS o texto transcrito, sem comentários.' },
+          { inlineData: { mimeType: media.mimeType, data: media.dataBase64 } },
+        ],
+        { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+        remainingBudget(10000)
+      );
+      audioTranscript = String(transcribeResp?.text || '').trim();
+      if (audioTranscript) {
+        effectiveUserMessage = [cleanQuestion, audioTranscript].filter(Boolean).join(' ').trim();
+      }
+    } catch (trErr) {
+      console.warn('[ai-assistant] Falha ao transcrever áudio (seguindo multimodal):', trErr?.message || trErr);
+    }
+  }
+  const effectivePrompt = audioTranscript
+    ? `${prompt}\n\n<transcricao_audio>\n${audioTranscript}\n</transcricao_audio>`
+    : prompt;
 
   // ── MOTOR 1 (PRINCIPAL): DeepSeek V3 (deepseek-chat) — raciocínio superior, rápido (~2–3s) e preciso ──
-  // Mídia (áudio/foto/PDF) vai direto para o Gemini (multimodal nativo + ferramentas), evitando uma chamada extra.
-  if (deepseekKey && !(media?.dataBase64 && ai)) {
+  // Mídia (áudio/foto/PDF) vai direto para o Gemini (multimodal nativo + ferramentas).
+  if (deepseekKey && !media?.dataBase64) {
     try {
-      let mediaSummary = '';
-      if (media?.dataBase64 && ai) {
-        const mediaPrompt = mediaKind === 'audio'
-          ? 'Transcreva fielmente em português do Brasil o áudio enviado pelo usuário. Retorne APENAS o texto transcrito, sem comentários.'
-          : 'Extraia todos os dados financeiros deste documento/boleto: Beneficiário/Fornecedor, Pagador/Aluno, Valor exato em R$, Vencimento DD/MM/AAAA, Número do Documento (exatamente como está no campo "Número do Documento", ex: 0004n702qt — NÃO confunda com linha digitável), Nosso Número, Empresa/Unidade. Responda de forma objetiva em texto curto.';
-        const mediaResp = await generateWithTimeout(
-          process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-          [
-            { text: mediaPrompt },
-            { inlineData: { mimeType: media.mimeType, data: media.dataBase64 } },
-          ],
-          { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
-          12000
-        );
-        mediaSummary = String(mediaResp?.text || '').trim();
-        if (mediaKind === 'audio' && mediaSummary) {
-          effectiveUserMessage = `${cleanQuestion ? `${cleanQuestion} ` : ''}${mediaSummary}`.trim();
-        }
-      }
+      const dsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+      const openAiTools = toOpenAiTools(allowedDecls);
+      const dsMessages = [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: effectivePrompt },
+      ];
 
-      if (!media?.dataBase64 || mediaSummary) {
-        const dsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
-        const openAiTools = toOpenAiTools(allowedDecls);
-        const dsMessages = [
-          { role: 'system', content: systemInstruction },
+      let usedTools = false;
+      for (let step = 0; step < 4; step++) {
+        if (isOverDeadline()) break;
+        const dsResp = await callDeepSeekApi(
+          deepseekKey,
           {
-            role: 'user',
-            content: mediaSummary
-              ? `${prompt}\n\n<midia_extraida tipo="${mediaKind || 'arquivo'}">\n${mediaSummary}\n</midia_extraida>`
-              : prompt,
+            model: dsModel,
+            messages: dsMessages,
+            tools: openAiTools,
+            tool_choice: 'auto',
+            temperature: 0.1,
           },
-        ];
+          remainingBudget(10000)
+        );
 
-        let usedTools = false;
-        for (let step = 0; step < 4; step++) {
-          if (isOverDeadline()) break;
-          const dsResp = await callDeepSeekApi(
-            deepseekKey,
-            {
-              model: dsModel,
-              messages: dsMessages,
-              tools: openAiTools,
-              tool_choice: 'auto',
-              temperature: 0.1,
-            },
-            remainingBudget(10000)
-          );
+        const choice = dsResp?.choices?.[0]?.message;
+        if (!choice) break;
 
-          const choice = dsResp?.choices?.[0]?.message;
-          if (!choice) break;
-
-          const toolCalls = Array.isArray(choice.tool_calls) ? choice.tool_calls : [];
-          if (toolCalls.length > 0) {
-            usedTools = true;
-            dsMessages.push(choice);
-            for (const tc of toolCalls) {
-              let parsedArgs = {};
-              try {
-                parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-              } catch { /* ignore malformed args */ }
-              executedTools.push(tc.function?.name || 'unknown');
-              const out = await executeAgentTool(
-                { name: tc.function?.name, args: parsedArgs },
-                uid,
-                role,
-                artifacts,
-                effectiveUserMessage
-              );
-              dsMessages.push({
-                role: 'tool',
-                tool_call_id: tc.id,
-                content: JSON.stringify(out),
-              });
-            }
-            continue;
+        const toolCalls = Array.isArray(choice.tool_calls) ? choice.tool_calls : [];
+        if (toolCalls.length > 0) {
+          usedTools = true;
+          dsMessages.push(choice);
+          for (const tc of toolCalls) {
+            let parsedArgs = {};
+            try {
+              parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+            } catch { /* ignore malformed args */ }
+            executedTools.push(tc.function?.name || 'unknown');
+            const out = await executeAgentTool(
+              { name: tc.function?.name, args: parsedArgs },
+              uid,
+              role,
+              artifacts,
+              effectiveUserMessage
+            );
+            dsMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify(out),
+            });
           }
+          continue;
+        }
 
-          answer = String(choice.content || '').trim();
-          if (answer) {
-            usedModel = usedTools ? `${dsModel} (agent)` : dsModel;
-            break;
-          }
+        answer = String(choice.content || '').trim();
+        if (answer) {
+          usedModel = usedTools ? `${dsModel} (agent)` : dsModel;
           break;
         }
+        break;
+      }
 
-        if (!answer && usedTools) {
-          dsMessages.push({
-            role: 'user',
-            content: 'Agora redija a resposta final clara e objetiva ao usuário com base nos dados retornados pelas ferramentas.',
-          });
-          const finalDs = await callDeepSeekApi(
-            deepseekKey,
-            { model: dsModel, messages: dsMessages, temperature: 0.1 },
-            10000
-          );
-          answer = String(finalDs?.choices?.[0]?.message?.content || '').trim();
-          if (answer) usedModel = `${dsModel} (agent)`;
-        }
+      if (!answer && usedTools && !isOverDeadline()) {
+        dsMessages.push({
+          role: 'user',
+          content: 'Agora redija a resposta final clara e objetiva ao usuário com base nos dados retornados pelas ferramentas.',
+        });
+        const finalDs = await callDeepSeekApi(
+          deepseekKey,
+          { model: dsModel, messages: dsMessages, temperature: 0.1 },
+          remainingBudget(10000)
+        );
+        answer = String(finalDs?.choices?.[0]?.message?.content || '').trim();
+        if (answer) usedModel = `${dsModel} (agent)`;
       }
     } catch (dsErr) {
       lastErrorMsg = `deepseek: ${dsErr?.message || String(dsErr)}`.slice(0, 140);
@@ -1940,7 +1946,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
         baseConfig.thinkingConfig = { thinkingBudget: geminiThinkingBudget };
       }
 
-      let currentPrompt = prompt;
+      let currentPrompt = effectivePrompt;
       let usedTools = false;
 
       // Loop Planeja -> Age -> Corrige (até 4 rodadas de ferramentas)
@@ -1978,7 +1984,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
       }
 
       // Se usou ferramentas e ainda não redigiu o texto final, faz a síntese final
-      if (!answer && usedTools) {
+      if (!answer && usedTools && !isOverDeadline()) {
         const finalResp = await generateWithTimeout(
           modelName,
           `${currentPrompt}\n\nAgora redija a resposta final clara e objetiva ao usuário com base nos resultados acima.`,
@@ -1987,7 +1993,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
             temperature: 0.1,
             ...(baseConfig.thinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           },
-          10000
+          remainingBudget(10000)
         );
         answer = String(finalResp?.text || '').trim();
         if (answer) usedModel = `${modelName} (agent)`;

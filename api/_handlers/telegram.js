@@ -118,7 +118,7 @@ async function loadRecentHistory(chatId) {
       FROM telegram_messages
       WHERE chat_id = ${chatId}
         AND created_at >= NOW() - INTERVAL '4 hours'
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT 12
     `;
     return rows.reverse().map((r) => ({ role: r.role, text: r.content }));
@@ -186,7 +186,7 @@ export async function handleTelegramWebhook(req, res) {
             return res.status(200).json({ ok: true, duplicate_ignored: true });
           }
           // Limpeza oportunista de registros antigos (> 7 dias) sem bloquear resposta
-          sql`DELETE FROM telegram_processed_updates WHERE created_at < NOW() - INTERVAL '7 days'`.catch?.(() => {});
+          sql`DELETE FROM telegram_processed_updates WHERE created_at < NOW() - INTERVAL '7 days'`.then(() => {}, () => {});
         } catch (dedupErr) {
           console.warn('[telegram] Dedup persistente fallback memória:', dedupErr?.message || dedupErr);
         }
