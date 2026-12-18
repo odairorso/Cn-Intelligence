@@ -1612,6 +1612,12 @@ export async function extractPdfTextFromBase64(dataBase64) {
   try {
     const buf = Buffer.from(dataBase64, 'base64');
     if (buf.length < 32) return '';
+    // Em ambiente serverless (Vercel), o worker precisa ser importado explicitamente e registrado
+    // em globalThis.pdfjsWorker para o pdfjs-dist rodar in-process sem buscar arquivo externo.
+    const worker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    if (!globalThis.pdfjsWorker) {
+      globalThis.pdfjsWorker = worker;
+    }
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const doc = await pdfjs.getDocument({
       data: new Uint8Array(buf),
@@ -1762,8 +1768,11 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
   const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
   const mediaKind = media?.kind || media?.type || '';
+  const mediaMime = String(media?.mimeType || '').toLowerCase();
+  const mediaFileName = String(media?.fileName || '').toLowerCase();
+  const isPdfMedia = Boolean(media?.dataBase64) && (mediaMime.includes('pdf') || mediaFileName.endsWith('.pdf'));
   let extractedPdfText = '';
-  if (media?.dataBase64 && String(media?.mimeType || '').toLowerCase() === 'application/pdf') {
+  if (isPdfMedia) {
     extractedPdfText = await extractPdfTextFromBase64(media.dataBase64);
   }
   const hasUsablePdfText = extractedPdfText.length >= 40;
