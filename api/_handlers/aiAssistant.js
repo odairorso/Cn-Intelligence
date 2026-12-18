@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { sql } from '../_db.js';
 import { handleError } from '../_utils.js';
 
@@ -1612,36 +1613,13 @@ export async function extractPdfTextFromBase64(dataBase64) {
   try {
     const buf = Buffer.from(dataBase64, 'base64');
     if (buf.length < 32) return '';
-    // Em ambiente serverless (Vercel), o worker precisa ser importado explicitamente e registrado
-    // em globalThis.pdfjsWorker para o pdfjs-dist rodar in-process sem buscar arquivo externo.
-    const worker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
-    if (!globalThis.pdfjsWorker) {
-      globalThis.pdfjsWorker = worker;
-    }
-    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const doc = await pdfjs.getDocument({
-      data: new Uint8Array(buf),
-      useSystemFonts: true,
-      disableFontFace: true,
-      isEvalSupported: false,
-      verbosity: 0,
-    }).promise;
-    const maxPages = Math.min(doc.numPages || 1, 4);
-    const parts = [];
-    for (let p = 1; p <= maxPages; p++) {
-      const page = await doc.getPage(p);
-      const content = await page.getTextContent();
-      const pageText = (content.items || [])
-        .map((item) => (typeof item?.str === 'string' ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (pageText) parts.push(pageText);
-    }
-    try { await doc.destroy(); } catch { /* ignore */ }
-    return parts.join('\n').trim().slice(0, 6000);
+    // unpdf usa build serverless-safe (sem worker externo e sem dependências DOM/canvas)
+    const pdf = await getDocumentProxy(new Uint8Array(buf));
+    const { text } = await extractText(pdf, { mergePages: true });
+    try { await pdf.destroy?.(); } catch { /* ignore */ }
+    return String(text || '').trim().slice(0, 6000);
   } catch (err) {
-    console.warn('[ai-assistant] Falha na extração local de texto do PDF:', err?.message || err);
+    console.warn('[ai-assistant] Falha na extração local de texto do PDF (unpdf):', err?.message || err);
     return '';
   }
 }
