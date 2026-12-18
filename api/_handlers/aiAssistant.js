@@ -94,7 +94,7 @@ async function buildFinancialSnapshot(uid, isAdmin) {
       LIMIT 10
     `, []),
     safeQuery(sql`
-      SELECT fornecedor, descricao, empresa, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, valor::numeric AS valor, tipo
+      SELECT id, fornecedor, descricao, empresa, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, valor::numeric AS valor, tipo, status
       FROM transactions
       WHERE ${scope}
         AND tipo != 'TRANSFERENCIA'
@@ -102,8 +102,8 @@ async function buildFinancialSnapshot(uid, isAdmin) {
         AND pagamento IS NULL
         AND vencimento >= CURRENT_DATE
         AND vencimento <= CURRENT_DATE + INTERVAL '7 days'
-      ORDER BY vencimento ASC, valor DESC
-      LIMIT 15
+      ORDER BY vencimento ASC, created_at DESC
+      LIMIT 25
     `, []),
     safeQuery(sql`
       SELECT fornecedor, COUNT(*)::int AS qtd, SUM(valor + COALESCE(juros, 0))::numeric AS total
@@ -196,6 +196,7 @@ async function queryTransactionsFiltered(args, uid, isAdmin, maxLimit = 50) {
   const centroCusto = String(args.centro_custo || '').trim();
   const status = String(args.status || 'TODOS').toUpperCase();
   const tipo = String(args.tipo || 'TODOS').toUpperCase();
+  const valorFiltro = args.valor !== undefined && args.valor !== null && args.valor !== '' ? Number(args.valor) : null;
   const campoData = String(args.campo_data || 'vencimento').toLowerCase() === 'pagamento' ? 'pagamento' : 'vencimento';
   const dataInicio = /^\d{4}-\d{2}-\d{2}$/.test(String(args.data_inicio || '')) ? String(args.data_inicio) : null;
   const dataFim = /^\d{4}-\d{2}-\d{2}$/.test(String(args.data_fim || '')) ? String(args.data_fim) : null;
@@ -207,7 +208,9 @@ async function queryTransactionsFiltered(args, uid, isAdmin, maxLimit = 50) {
 
   if (termo) {
     const s = `%${termo}%`;
-    // Busca unificada inteligente: varre Fornecedor (exato + fuzzy), Descrição, Conta Contábil (exato), Centro de Custo e Banco
+    const parsedNum = Number(String(termo).replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.'));
+    const hasNumericTerm = Number.isFinite(parsedNum) && parsedNum > 0;
+    // Busca unificada inteligente: varre Fornecedor (exato + fuzzy), Descrição, Conta Contábil (exato), Centro de Custo, Banco e Valor
     whereSql = sql`${whereSql} AND (
       immutable_unaccent(t.fornecedor) ILIKE immutable_unaccent(${s})
       OR immutable_unaccent(coalesce(t.descricao, '')) ILIKE immutable_unaccent(${s})
@@ -216,7 +219,12 @@ async function queryTransactionsFiltered(args, uid, isAdmin, maxLimit = 50) {
       OR immutable_unaccent(coalesce(cc.nome, '')) ILIKE immutable_unaccent(${s})
       OR immutable_unaccent(coalesce(t.banco, '')) ILIKE immutable_unaccent(${s})
       OR (length(${termo}) >= 4 AND word_similarity(immutable_unaccent(${termo}), immutable_unaccent(t.fornecedor)) >= 0.55)
+      ${hasNumericTerm ? sql`OR ABS(t.valor - ${parsedNum}) < 0.02 OR ABS((t.valor + COALESCE(t.juros, 0)) - ${parsedNum}) < 0.02` : sql``}
     )`;
+  }
+
+  if (valorFiltro !== null && Number.isFinite(valorFiltro) && valorFiltro > 0) {
+    whereSql = sql`${whereSql} AND (ABS(t.valor - ${valorFiltro}) < 0.02 OR ABS((t.valor + COALESCE(t.juros, 0)) - ${valorFiltro}) < 0.02)`;
   }
 
   if (empresa && empresa.toUpperCase() !== 'TODOS' && empresa.toUpperCase() !== 'TODAS') {
@@ -567,6 +575,7 @@ function generateReportPdfBuffer(title, data) {
 // ── Ferramentas Reais do Agente (Function Calling) ──────────────────────────
 const FILTER_PARAMS = {
   termo: { type: Type.STRING, description: 'Nome do fornecedor ou palavra da descrição (ex: Vestibulare, Hapvida, Energisa). NÃO coloque o nome da conta contábil nem da empresa aqui — use os parâmetros conta_contabil e empresa!' },
+  valor: { type: Type.NUMBER, description: 'Valor exato em reais para localizar um lançamento (ex: 6150 ou 1240.50). Muito útil quando o usuário cita o valor em áudio ou texto!' },
   empresa: { type: Type.STRING, description: 'Nome da empresa/unidade (ex: CN, CEI, FACEMS, UNOPAR, LAB, Polo de Itaquiraí). Use empresasExistentes do snapshot. Omita se quiser todas as empresas.' },
   conta_contabil: { type: Type.STRING, description: 'ID numérico ou código exato da conta contábil (ex: "3.1" para Folha de Pagamento) consultando contasContabeisAtivas no snapshot, ou nome exato da conta.' },
   centro_custo: { type: Type.STRING, description: 'Código ou nome do Centro de Custo (ex: CC01, Administrativo). Opcional.' },
@@ -1118,7 +1127,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '4. SEJA MUITO INTELIGENTE NAS BUSCAS: você pode buscar por qualquer coisa (fornecedor, descrição, conta contábil, banco, empresa, período). O parâmetro `termo` já varre fornecedor (com tolerância a erros de digitação), descrição, conta contábil, centro de custo e banco ao mesmo tempo! Se o usuário citar uma empresa específica (ex: CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí — confira `empresasExistentes`), passe `empresa`. Se ele não especificar empresa (ou falar "de tudo" / "todas"), deixe `empresa` vazio e mostre o resumo `por_empresa`. Se uma busca retornar 0 resultados, tente automaticamente uma 2ª busca com filtro mais amplo (ex: sem `empresa` ou usando sinônimo como "Energia" para "luz", "Água" para "Sanesul", "Folha" para "salário") antes de responder!',
     '5. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '6. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '7. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Para dar baixa em um boleto existente: primeiro chame `buscar_lancamentos` (com `status: "NAO_PAGO"`) para achar o `id` exato; se achar exatamente 1 título correspondente e o usuário já informou banco e data, execute `baixar_lancamento`; se faltar banco/data ou houver mais de 1 título parecido, liste as opções e peça confirmação antes de baixar!',
+    '7. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Para dar baixa em um boleto existente: primeiro confira `proximos7Dias` no snapshot (que já traz o `id` dos títulos pendentes de hoje e dos próximos 7 dias!) ou chame `buscar_lancamentos` (com `status: "NAO_PAGO"` e/ou `valor`). Se uma busca com `termo` + `valor` voltar 0 resultados (comum quando o áudio distorce um nome próprio), faça automaticamente uma 2ª busca passando SOMENTE `valor` e `status: "NAO_PAGO"`! Se achar exatamente 1 título correspondente e o usuário já informou banco e data (se não citou data, use `hoje`), execute `baixar_lancamento` imediatamente; se houver mais de 1 título parecido, liste as opções e peça confirmação!',
     '8. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '9. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
   ].join('\n');
