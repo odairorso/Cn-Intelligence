@@ -40,6 +40,10 @@ import {
   parseFolhaSpreadsheetMatrix,
   type FolhaPdfParsed
 } from './lib/folhaPdfParser';
+import {
+  compressImageFileToJpegBase64,
+  renderPdfPageToJpegBase64
+} from './lib/folhaMediaPrep';
 
 // pdf.js (~1 MB) e read-excel-file só são usados ao importar arquivos.
 // Carregados sob demanda para não pesar no boot do sistema.
@@ -859,18 +863,6 @@ export default function App() {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    const fileToBase64 = (f: File): Promise<string> =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const idx = result.indexOf(',');
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('Falha ao ler o arquivo.'));
-        reader.readAsDataURL(f);
-      });
-
     setIsProcessingFolhaPdf(true);
     try {
       const lowerName = file.name.toLowerCase();
@@ -916,36 +908,42 @@ export default function App() {
         const matrix = rawLines.map((line) => line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
         parsed = parseFolhaSpreadsheetMatrix(matrix);
       } else if (isImage) {
-        if (file.size > 3 * 1024 * 1024) {
-          showNotification('Imagem muito grande (máx. 3 MB). Envie um print ou arquivo menor.', 'error');
-          return;
-        }
-        const b64 = await fileToBase64(file);
-        const mime = (file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/jpeg')
-          ? file.type
-          : (lowerName.endsWith('.png') ? 'image/png' : lowerName.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
-        parsed = await api.extractFolha(b64, mime, file.name);
+        const compressed = await compressImageFileToJpegBase64(file);
+        parsed = await api.extractFolha(compressed.base64, compressed.mimeType, file.name);
       } else if (isPdf) {
         const pdfjsLib = await loadPdfJs();
         const buffer = await file.arrayBuffer();
         const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
-        const pagesLines: string[] = [];
-        for (let p = 1; p <= doc.numPages; p++) {
-          const page = await doc.getPage(p);
-          const content = await page.getTextContent();
-          const lines = reconstructPdfLinesFromItems(content.items as any[]);
-          pagesLines.push(...lines);
+
+        // 1. Lê página 1 primeiro: se já tiver a tabela completa + TOTAL (ex: Planilha + Recibos), para na hora!
+        const page1 = await doc.getPage(1);
+        const content1 = await page1.getTextContent();
+        const lines1 = reconstructPdfLinesFromItems(content1.items as any[]);
+        let localParsed = parseFolhaLiquidosText(lines1.join('\n'));
+
+        // Se é relatório multi-página (ex: Domínio com 2-8 páginas) e ainda não achou o total, lê as próximas páginas
+        if (doc.numPages > 1 && !(localParsed.itens.length > 0 && localParsed.totalInformado !== null)) {
+          const allLines = [...lines1];
+          const maxPages = Math.min(doc.numPages, 10);
+          for (let p = 2; p <= maxPages; p++) {
+            const page = await doc.getPage(p);
+            const content = await page.getTextContent();
+            allLines.push(...reconstructPdfLinesFromItems(content.items as any[]));
+          }
+          const multiParsed = parseFolhaLiquidosText(allLines.join('\n'));
+          if (multiParsed.itens.length > localParsed.itens.length) {
+            localParsed = multiParsed;
+          }
         }
-        const localParsed = parseFolhaLiquidosText(pagesLines.join('\n'));
+
         if (localParsed.itens.length > 0) {
           parsed = localParsed;
-        } else if (file.size <= 3 * 1024 * 1024) {
-          // Fallback automático com Gemini Vision para PDFs escaneados, prints colados em PDF ou layouts alternativos
-          showNotification('PDF sem texto padrão — lendo tabela da folha com IA...', 'info');
-          const b64 = await fileToBase64(file);
-          parsed = await api.extractFolha(b64, 'application/pdf', file.name);
         } else {
-          parsed = localParsed;
+          // 2. Fallback ultra-rápido: renderiza APENAS a página 1 em JPEG leve (~150KB) e envia para Gemini Vision.
+          // Funciona mesmo em PDFs de 20 páginas/15MB (como Planilha + Recibos) e responde em ~2-4s!
+          showNotification('Lendo tabela da página 1 com IA...', 'info');
+          const rendered = await renderPdfPageToJpegBase64(page1);
+          parsed = await api.extractFolha(rendered.base64, rendered.mimeType, file.name);
         }
       } else {
         showNotification('Formato não suportado. Envie PDF, Excel (.xlsx), CSV ou Imagem (JPG/PNG).', 'error');

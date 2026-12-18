@@ -25,13 +25,13 @@ export async function handleExtractFolha(req, res) {
     }
 
     const ai = new GoogleGenAI({ apiKey });
+    // Ordem priorizada pelos modelos mais rápidos de visão (~1.5-3s em imagem comprimida)
     const modelsToTry = [...new Set([
       process.env.GEMINI_MODEL,
-      'gemini-3.8-flash',
       'gemini-2.5-flash',
       'gemini-flash-lite-latest',
+      'gemini-3.8-flash',
       'gemini-3.5-flash',
-      'gemini-flash-latest',
     ].filter(Boolean))];
 
     const prompt = `Você é um especialista em folha de pagamento brasileira.
