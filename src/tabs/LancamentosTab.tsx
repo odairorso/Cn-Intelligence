@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
 import {
-  Search, ChevronLeft, ChevronRight, Check, Edit, Trash2, Plus, Loader2, RefreshCw,
+  Search, ChevronLeft, ChevronRight, Check, Edit, Trash2, Plus, Loader2, RefreshCw, X,
 } from 'lucide-react';
 import type { Transaction, ContaContabil } from '../types';
 import {
@@ -133,11 +133,8 @@ const LancamentosTab = React.memo(({
     }
   }, [filter, yearFilter, monthFilter, statusFilter, contaFilter, empresaFilter]);
 
-  // A seleção precisa acompanhar o filtro: itens que saem da tela continuavam
-  // marcados e o botão "Receber N" agia sobre lançamentos invisíveis.
-  useEffect(() => {
-    setSelectedMap(new Map());
-  }, [filter, yearFilter, monthFilter, statusFilter, specialFilter, contaFilter, empresaFilter]);
+  // Mantém a seleção acumulada ao trocar de busca/filtro para permitir selecionar
+  // vários lançamentos de fornecedores diferentes em sequência antes de baixar em lote.
 
   // Extrair meses e anos únicos para os filtros
   const availableYears = useMemo(() => {
@@ -485,12 +482,22 @@ const LancamentosTab = React.memo(({
         </div>
         <div className="flex flex-wrap gap-2 justify-end">
           {selectedMap.size > 0 && (
-            <button
-              onClick={() => onMarkAsPaidBatch(selectedTxs)}
-              className="bg-primary/20 border border-primary/40 text-primary px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 hover:bg-primary/30 transition-colors duration-150 whitespace-nowrap"
-            >
-              <Check size={18} strokeWidth={3} /> Receber {selectedMap.size} selecionado{selectedMap.size > 1 ? 's' : ''} – {formatBRL(selectedTotal)}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => onMarkAsPaidBatch(selectedTxs)}
+                className="bg-primary/20 border border-primary/40 text-primary px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 hover:bg-primary/30 transition-colors duration-150 whitespace-nowrap"
+              >
+                <Check size={18} strokeWidth={3} /> Receber {selectedMap.size} selecionado{selectedMap.size > 1 ? 's' : ''} – {formatBRL(selectedTotal)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedMap(new Map())}
+                title="Limpar seleção"
+                className="p-2 rounded-lg border border-white/10 text-on-surface-variant hover:text-rose-400 hover:border-rose-400/40 hover:bg-rose-500/10 transition"
+              >
+                <X size={15} />
+              </button>
+            </div>
           )}
           <button
             onClick={() => setShowNewTxModal(true)}
