@@ -716,7 +716,38 @@ const WRITE_TOOL_DECLARATIONS = [
   },
 ];
 
-async function executeAgentTool(call, uid, role, artifacts) {
+function hasExplicitUserWriteConfirmation(userMessage, actionType) {
+  const raw = String(userMessage || '').trim();
+  if (!raw) return false;
+  const norm = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  // Bloqueia mensagens curtas sem sentido, pontuações, negações ou cobranças de resposta
+  if (/^[?!.\s]+$/.test(norm)) return false;
+  if (/^(nao|não|cancela|cancelar|espera|deixa|para|cade|ta ai|oi|ola)\b/.test(norm)) return false;
+  if (/\b(nao quero|nao baixa|nao faz|nao cria|nao lanca|cade a resposta|ta ai)\b/.test(norm)) return false;
+
+  // Bloqueia perguntas de consulta ("qual valor pago...", "consegui ver se já está lançado", "quanto paguei")
+  const looksLikeQuery =
+    norm.includes('?') ||
+    /^(qual|quais|quanto|quantos|como|onde|quando|cade|consegui ver|consegue ver|ja esta|tem lancado|mostra|lista|confere|verifica)\b/.test(norm);
+
+  if (actionType === 'baixa') {
+    const hasConfirmVerb = /\b(sim|pode|confirma|confirmado|confirmo|baixa|baixar|dar baixa|paguei|quita|quitar|efetua|registra|registrar|ok|beleza|manda ver|faz a baixa|conta\s+\w+|sicredi|bradesco|bb\s|itau|caixa)\b/.test(norm);
+    if (looksLikeQuery && !/\b(pode baixar|baixa|dar baixa|sim)\b/.test(norm)) return false;
+    return hasConfirmVerb;
+  }
+
+  // criar_lancamento
+  const hasCreateVerb = /\b(sim|pode|confirma|confirmado|confirmo|lanca|lancar|cria|criar|cadastra|cadastrar|registra|registrar|salva|salvar|ok|beleza)\b/.test(norm);
+  if (looksLikeQuery && !/\b(pode lancar|lanca|pode criar|sim)\b/.test(norm)) return false;
+  return hasCreateVerb;
+}
+
+async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
   const { name, args = {} } = call;
   const isAdmin = role === 'admin';
   const canWrite = role !== 'consulta';
@@ -944,6 +975,13 @@ async function executeAgentTool(call, uid, role, artifacts) {
 
   if (name === 'baixar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode dar baixa em lançamentos.' };
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'baixa')) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'Ação bloqueada por segurança: o usuário NÃO confirmou a baixa na mensagem atual. Não dê baixa sem confirmação explícita; responda à pergunta atual do usuário.',
+      };
+    }
     const rawId = String(args.id || '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
     const fornecedorArg = String(args.fornecedor || '').trim();
@@ -965,7 +1003,14 @@ async function executeAgentTool(call, uid, role, artifacts) {
         sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento FROM transactions WHERE id = ${rawId} AND ${scopeSql}`,
         []
       );
-      if (byId.length > 0) targetRow = byId[0];
+      if (byId.length > 0) {
+        const candidate = byId[0];
+        // Trava anti-alucinação de UUID: se o modelo passou valor/fornecedor que não bate com o ID, rejeita o ID!
+        const valorMismatch = valorArg !== null && Number.isFinite(valorArg) && valorArg > 0 && Math.abs(Number(candidate.valor) - valorArg) > 0.05;
+        if (!valorMismatch) {
+          targetRow = candidate;
+        }
+      }
     }
 
     // Fallback inteligente: localiza título em aberto por fornecedor e/ou valor quando o UUID não foi preservado no histórico
@@ -1022,6 +1067,13 @@ async function executeAgentTool(call, uid, role, artifacts) {
 
   if (name === 'criar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode criar lançamentos.' };
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar')) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'Ação bloqueada por segurança: o usuário NÃO confirmou a criação do lançamento na mensagem atual. Peça confirmação antes de lançar.',
+      };
+    }
     const tipo = String(args.tipo || '').toUpperCase() === 'RECEITA' ? 'RECEITA' : 'DESPESA';
     const fornecedor = String(args.fornecedor || '').trim();
     const descricao = String(args.descricao || '').trim();
@@ -1217,11 +1269,27 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
   const models = [...new Set([
     process.env.GEMINI_MODEL,
-    'gemini-3.8-flash',
     'gemini-2.5-flash',
     'gemini-flash-lite-latest',
     'gemini-3.5-flash',
   ].filter(Boolean))];
+
+  const generateWithTimeout = async (modelName, contents, config, timeoutMs = 10000) => {
+    let timer;
+    try {
+      const callPromise = ai.models.generateContent({
+        model: modelName,
+        contents,
+        config: { ...config, httpOptions: { timeout: timeoutMs } },
+      });
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout (${timeoutMs}ms) em ${modelName}`)), timeoutMs);
+      });
+      return await Promise.race([callPromise, timeoutPromise]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   let answer = '';
   let usedModel = '';
@@ -1232,12 +1300,12 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     try {
       const baseConfig = {
         systemInstruction,
-        temperature: 0.2,
+        temperature: 0.1,
         tools: scopedTools,
       };
       if (/^gemini-2\.5-(flash|flash-lite)$/.test(modelName)) {
-        // Orçamento leve de raciocínio para interpretar perguntas informais e escolher os melhores filtros
-        baseConfig.thinkingConfig = { thinkingBudget: 512 };
+        // thinkingBudget: 0 mantém respostas em ~1.5–3s (evita lentidão e retries duplicados no Telegram)
+        baseConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
       let currentPrompt = prompt;
@@ -1252,18 +1320,14 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
             ]
           : currentPrompt;
 
-        const resp = await ai.models.generateContent({
-          model: modelName,
-          contents: contentsPayload,
-          config: baseConfig,
-        });
+        const resp = await generateWithTimeout(modelName, contentsPayload, baseConfig, media?.dataBase64 ? 14000 : 10000);
 
         const fnCalls = resp?.functionCalls || [];
         if (fnCalls.length > 0) {
           usedTools = true;
           const toolResults = [];
           for (const fc of fnCalls) {
-            const out = await executeAgentTool(fc, uid, role, artifacts);
+            const out = await executeAgentTool(fc, uid, role, artifacts, message);
             toolResults.push({ tool: fc.name, args: fc.args, result: out });
           }
           currentPrompt = `${currentPrompt}\n\n<tool_results step="${step + 1}">\n${JSON.stringify(toolResults)}\n</tool_results>\n\nSe os dados já respondem completamente ao usuário, dê a resposta final clara e objetiva. Se veio vazio por filtro muito restrito, você pode chamar buscar_lancamentos novamente com filtro mais amplo.`;
@@ -1280,15 +1344,16 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
       // Se usou ferramentas nas 2 rodadas e ainda não redigiu o texto final, faz a síntese final
       if (!answer && usedTools) {
-        const finalResp = await ai.models.generateContent({
-          model: modelName,
-          contents: `${currentPrompt}\n\nAgora redija a resposta final clara e objetiva ao usuário com base nos resultados acima.`,
-          config: {
+        const finalResp = await generateWithTimeout(
+          modelName,
+          `${currentPrompt}\n\nAgora redija a resposta final clara e objetiva ao usuário com base nos resultados acima.`,
+          {
             systemInstruction,
-            temperature: 0.2,
+            temperature: 0.1,
             ...(baseConfig.thinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           },
-        });
+          10000
+        );
         answer = String(finalResp?.text || '').trim();
         if (answer) usedModel = `${modelName} (agent)`;
       }

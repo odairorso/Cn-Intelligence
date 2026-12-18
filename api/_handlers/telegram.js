@@ -112,6 +112,9 @@ async function saveMessagePair(chatId, userText, assistantText) {
   }
 }
 
+// Evita respostas duplicadas quando o Telegram reenvia o mesmo update_id em retry
+const processedUpdateIds = new Set();
+
 // POST /api?route=telegram-webhook
 export async function handleTelegramWebhook(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -131,6 +134,17 @@ export async function handleTelegramWebhook(req, res) {
 
   try {
     const update = req.body || {};
+    if (update.update_id !== undefined && update.update_id !== null) {
+      const uidKey = String(update.update_id);
+      if (processedUpdateIds.has(uidKey)) {
+        return res.status(200).json({ ok: true, duplicate_ignored: true });
+      }
+      processedUpdateIds.add(uidKey);
+      if (processedUpdateIds.size > 500) {
+        const first = processedUpdateIds.values().next().value;
+        if (first) processedUpdateIds.delete(first);
+      }
+    }
     const msg = update.message || update.edited_message;
     if (!msg || !msg.chat?.id) {
       return res.status(200).json({ ok: true });
