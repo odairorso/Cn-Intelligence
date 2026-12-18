@@ -56,6 +56,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
   const [status, setStatus] = useState<TransactionStatus>('PENDENTE');
   const [banco, setBanco] = useState<string>('');
   const [pagamento, setPagamento] = useState<string>(todayInputDate());
+  const [agruparNoExtrato, setAgruparNoExtrato] = useState<boolean>(true);
   const [descricaoBase, setDescricaoBase] = useState<string>(() => {
     const parts = [parsed.calculo || 'Folha de Pagamento', parsed.competencia ? `Comp. ${parsed.competencia}` : ''].filter(Boolean);
     return parts.join(' - ');
@@ -150,6 +151,14 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
         nameCount.set(k, (nameCount.get(k) || 0) + 1);
       }
 
+      const lotePagamentoId =
+        status === 'PAGO' && agruparNoExtrato && selectedRows.length > 1 && typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : null;
+      const lotePagamentoDesc = lotePagamentoId
+        ? `${descricaoBase.trim() || 'Folha de Pagamento'} - ${empresa || 'CN'}`
+        : null;
+
       const txPayloads = selectedRows.map((r) => {
         const k = r.fornecedorFinal.trim().toUpperCase();
         const hasMultipleLinks = (nameCount.get(k) || 0) > 1;
@@ -170,6 +179,8 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
           tipo: 'DESPESA' as const,
           conta_contabil_id: Number(contaContabilId),
           centro_custo_id: centroCustoId ? Number(centroCustoId) : null,
+          lote_pagamento_id: lotePagamentoId,
+          lote_pagamento_descricao: lotePagamentoDesc,
         };
       });
 
@@ -323,14 +334,28 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
           </div>
 
           {status === 'PAGO' && (
-            <div className="max-w-xs">
-              <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">Data de Pagamento *</label>
-              <input
-                type="date"
-                value={pagamento}
-                onChange={(e) => setPagamento(e.target.value)}
-                className="w-full bg-[#161b2a] border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
-              />
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-48">
+                <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">Data de Pagamento *</label>
+                <input
+                  type="date"
+                  value={pagamento}
+                  onChange={(e) => setPagamento(e.target.value)}
+                  className="w-full bg-[#161b2a] border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
+                />
+              </div>
+              <div className="flex-1 min-w-[260px] flex items-center gap-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-3 py-2">
+                <input
+                  id="folha-agrupar-extrato"
+                  type="checkbox"
+                  checked={agruparNoExtrato}
+                  onChange={(e) => setAgruparNoExtrato(e.target.checked)}
+                  className="accent-emerald-500 w-4 h-4 shrink-0 cursor-pointer"
+                />
+                <label htmlFor="folha-agrupar-extrato" className="text-xs text-emerald-200 cursor-pointer">
+                  <strong>Agrupar em 1 saída única no Extrato do Banco ({formatBRL(selectedTotal)})</strong> — mantém todos os {selectedRows.length} lançamentos individuais nos nomes dos funcionários.
+                </label>
+              </div>
             </div>
           )}
 
@@ -376,7 +401,7 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
                 <th className="px-3 py-2.5 w-16">Cód.</th>
                 <th className="px-3 py-2.5">Funcionário / Fornecedor (editável)</th>
                 <th className="px-3 py-2.5 w-44">Cadastro Fornecedor</th>
-                <th className="px-4 py-2.5 text-right w-32">Valor Líquido</th>
+                <th className="px-4 py-2.5 text-right w-36">Valor Líquido (editável)</th>
               </tr>
             </thead>
             <tbody className="text-xs divide-y divide-white/5">
@@ -420,7 +445,25 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-2 text-right font-bold text-on-surface">{formatBRL(r.valor)}</td>
+                    <td className="px-4 py-2 text-right">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={r.valor}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value.replace(',', '.'));
+                          setRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, valor: Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : 0 }
+                                : item
+                            )
+                          );
+                        }}
+                        className="w-28 text-right font-mono font-bold bg-transparent border border-transparent hover:border-white/15 focus:border-primary focus:bg-[#161b2a] rounded px-2 py-1 text-xs text-on-surface outline-none"
+                      />
+                    </td>
                   </tr>
                 );
               })}

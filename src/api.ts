@@ -341,8 +341,16 @@ export const api = {
     itemsOrIds: (string | { id: string; juros?: number })[],
     banco: string,
     dataPagamento?: string,
-    options?: { unificar?: boolean; descricao?: string; empresa?: string }
-  ): Promise<{ message?: string; unificado?: boolean; unifiedTransaction?: Transaction; unifiedIds?: string[] }> {
+    options?: { unificar?: boolean; agruparExtrato?: boolean; descricao?: string; empresa?: string }
+  ): Promise<{
+    message?: string;
+    unificado?: boolean;
+    agrupadoExtrato?: boolean;
+    lote_pagamento_id?: string;
+    lote_pagamento_descricao?: string;
+    unifiedTransaction?: Transaction;
+    unifiedIds?: string[];
+  }> {
     if (!apiAuth.isAuthenticated()) throw new Error('Autenticação necessária');
     const items = itemsOrIds.map(item => (typeof item === 'string' ? { id: item } : item));
     const ids = items.map(i => i.id);
@@ -364,6 +372,7 @@ export const api = {
         banco,
         dataPagamento,
         unificar: options?.unificar,
+        agruparExtrato: options?.agruparExtrato,
         descricaoUnificada: options?.descricao,
         empresa: options?.empresa,
       }),

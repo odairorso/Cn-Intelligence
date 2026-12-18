@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { CreditCard, Edit, Trash2, Plus, X, Loader2 } from 'lucide-react';
+import { CreditCard, Edit, Trash2, Plus, X, Loader2, Layers, ChevronDown, ChevronUp } from 'lucide-react';
 import type { Bank, Transaction } from '../types';
 import { api } from '../api';
 import { cn } from '../lib/utils';
+import { groupBankExtractRows } from '../lib/bankExtractGroups';
 
 interface BancosTabProps {
   banks: Bank[];
@@ -23,6 +24,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
 
   const [extractTransactions, setExtractTransactions] = useState<Transaction[]>([]);
   const [loadingExtract, setLoadingExtract] = useState(false);
+  const [expandedLotes, setExpandedLotes] = useState<Record<string, boolean>>({});
 
   const normalizeName = (name: string) => String(name || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 
@@ -370,6 +372,8 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
           .filter(tx => tx.status === 'PAGO' && (tx.tipo === 'DESPESA' || (tx.tipo === 'TRANSFERENCIA' && Number(tx.valor || 0) < 0)))
           .reduce((sum, tx) => sum + Math.abs(Number(tx.valor || 0)) + Number(tx.juros || 0), 0);
 
+        const groupedExtractRows = groupBankExtractRows(bankTransactions);
+
         return (
           <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
             <div className="glass-card p-6 w-full max-w-5xl border border-white/10 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col" onClick={e => e.stopPropagation()}>
@@ -393,6 +397,7 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                     setExtractYear(String(new Date().getFullYear()));
                     setExtractDay('TODOS');
                     setExtractTransactions([]);
+                    setExpandedLotes({});
                   }}
                   className="p-1.5 hover:bg-white/10 rounded-full text-on-surface-variant transition"
                 >
@@ -531,7 +536,133 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {bankTransactions.map(tx => {
+                      {groupedExtractRows.map((row) => {
+                        if (row.kind === 'batch') {
+                          const formattedDate = row.displayDate.includes('-')
+                            ? row.displayDate.split('-').reverse().join('/')
+                            : row.displayDate;
+                          const isExpanded = Boolean(expandedLotes[row.loteId]);
+                          const toggleBatch = () =>
+                            setExpandedLotes((prev) => ({ ...prev, [row.loteId]: !prev[row.loteId] }));
+
+                          return (
+                            <React.Fragment key={row.key}>
+                              <tr
+                                onClick={toggleBatch}
+                                className="bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12] transition-colors cursor-pointer"
+                              >
+                                <td className="p-3 text-xs text-on-surface font-semibold">{formattedDate}</td>
+                                <td className="p-3 text-xs text-on-surface-variant">{formatCreatedAt(row.createdAt)}</td>
+                                <td className="p-3 font-bold text-on-surface">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span>{currentBank.nome}</span>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                      <Layers size={10} />
+                                      Lote · {row.items.length} itens
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="p-3 text-xs text-on-surface">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold">{row.descricao}</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleBatch();
+                                      }}
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-primary hover:underline"
+                                    >
+                                      {isExpanded ? (
+                                        <>Ocultar detalhes <ChevronUp size={12} /></>
+                                      ) : (
+                                        <>Ver {row.items.length} funcionários <ChevronDown size={12} /></>
+                                      )}
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="p-3 text-center">
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    row.isRevenue ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400'
+                                  }`}>
+                                    {row.isRevenue ? 'Receita' : 'Despesa'}
+                                  </span>
+                                </td>
+                                <td className={`p-3 text-right font-black ${row.isRevenue ? 'text-green-400' : 'text-red-400'}`}>
+                                  <div>
+                                    {row.isRevenue ? '+' : '-'}{row.totalValor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                                  </div>
+                                  {row.totalJuros !== 0 && (
+                                    <div className="text-[10px] text-on-surface-variant/70 font-normal">
+                                      {row.totalJuros > 0 ? 'Juros: ' : 'Desconto: '}
+                                      {Math.abs(row.totalJuros).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="p-3 text-center">
+                                  <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-green-500/10 text-green-400">
+                                    {row.status}
+                                  </span>
+                                </td>
+                                {onEditTransaction && (
+                                  <td className="p-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleBatch();
+                                      }}
+                                      className="p-1 text-emerald-400 hover:bg-emerald-500/15 rounded transition inline-flex items-center justify-center"
+                                      title={isExpanded ? 'Ocultar itens do lote' : 'Expandir itens do lote'}
+                                    >
+                                      {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                                    </button>
+                                  </td>
+                                )}
+                              </tr>
+                              {isExpanded && row.items.map((item) => {
+                                const itemIsRev = item.tipo === 'RECEITA' || (item.tipo === 'TRANSFERENCIA' && Number(item.valor || 0) > 0);
+                                const itemDate = item.status === 'PAGO' && item.pagamento ? item.pagamento : item.vencimento;
+                                const itemFormattedDate = itemDate.includes('-')
+                                  ? itemDate.split('-').reverse().join('/')
+                                  : itemDate;
+                                return (
+                                  <tr key={item.id} className="bg-surface/40 hover:bg-white/5 transition-colors text-xs">
+                                    <td className="py-2 pl-6 pr-3 text-[11px] text-on-surface-variant">↳ {itemFormattedDate}</td>
+                                    <td className="py-2 px-3 text-[11px] text-on-surface-variant/70">{formatCreatedAt(item.created_at)}</td>
+                                    <td className="py-2 px-3 font-medium text-on-surface">{item.fornecedor || '-'}</td>
+                                    <td className="py-2 px-3 text-[11px] text-on-surface-variant">{item.descricao || '-'}</td>
+                                    <td className="py-2 px-3 text-center">
+                                      <span className="text-[10px] text-on-surface-variant uppercase">Item lote</span>
+                                    </td>
+                                    <td className={`py-2 px-3 text-right font-mono font-semibold ${itemIsRev ? 'text-green-400/90' : 'text-red-400/90'}`}>
+                                      {itemIsRev ? '+' : '-'}{Math.abs(Number(item.valor || 0) + Number(item.juros || 0)).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                                    </td>
+                                    <td className="py-2 px-3 text-center">
+                                      <span className="inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-green-500/10 text-green-400/80">
+                                        {item.status}
+                                      </span>
+                                    </td>
+                                    {onEditTransaction && (
+                                      <td className="py-2 px-3 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => onEditTransaction(item)}
+                                          className="p-1 text-primary hover:bg-primary/10 rounded transition inline-flex items-center justify-center"
+                                          title="Editar lançamento individual"
+                                        >
+                                          <Edit size={13} />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                );
+                              })}
+                            </React.Fragment>
+                          );
+                        }
+
+                        const tx = row.tx;
                         const isRevenue = tx.tipo === 'RECEITA' || (tx.tipo === 'TRANSFERENCIA' && Number(tx.valor || 0) > 0);
                         const displayDate = tx.status === 'PAGO' && tx.pagamento ? tx.pagamento : tx.vencimento;
                         

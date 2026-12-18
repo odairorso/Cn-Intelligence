@@ -14,7 +14,7 @@ interface BatchPayModalProps {
     items: { id: string; juros: number }[],
     banco: string,
     dataPagamento: string,
-    options?: { unificar?: boolean; descricao?: string }
+    options?: { unificar?: boolean; agruparExtrato?: boolean; descricao?: string }
   ) => Promise<void> | void;
 }
 
@@ -28,8 +28,15 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
   const [selectedBank, setSelectedBank] = useState<string | null>(null);
   const [paymentDate, setPaymentDate] = useState(initialDate || todayInputDate());
   const [dateError, setDateError] = useState('');
+  const hasMultipleSuppliers = useMemo(() => {
+    const uniq = new Set(transactions.map((t) => (t.fornecedor || '').trim().toUpperCase()).filter(Boolean));
+    return uniq.size > 1;
+  }, [transactions]);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [unify, setUnify] = useState(false);
+  const [batchMode, setBatchMode] = useState<'agrupar_extrato' | 'separado' | 'unificar'>(() =>
+    transactions.length > 1 && hasMultipleSuppliers ? 'agrupar_extrato' : 'separado'
+  );
   const [customDesc, setCustomDesc] = useState('');
   const paymentDateRef = useRef<HTMLInputElement | null>(null);
 
@@ -83,9 +90,18 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
 
   const defaultUnifiedDesc = useMemo(() => {
     const uniqueSuppliers = [...new Set(transactions.map(t => t.fornecedor).filter(Boolean))];
+    const uniqueEmpresas = [...new Set(transactions.map(t => t.empresa).filter(Boolean))];
+    if (batchMode === 'agrupar_extrato') {
+      const firstDesc = (transactions[0]?.descricao || '').replace(/\s*\(Cód\.\s*\d+\)\s*$/i, '').trim();
+      const empSuffix = uniqueEmpresas.length === 1 ? ` - ${uniqueEmpresas[0]}` : '';
+      if (firstDesc && firstDesc !== '-') {
+        return `${firstDesc}${empSuffix}`;
+      }
+      return `Pagamento em lote (${transactions.length} lançamentos)${empSuffix}`;
+    }
     const supName = uniqueSuppliers.length === 1 ? uniqueSuppliers[0] : (uniqueSuppliers[0] || 'Lote');
     return `Pagamento unificado (${transactions.length} parcelas) - ${supName}`;
-  }, [transactions]);
+  }, [transactions, batchMode]);
 
   const handleConfirm = async () => {
     if (isSubmitting) return;
@@ -105,8 +121,9 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
     setIsSubmitting(true);
     try {
       await onConfirm(items, selectedBank, normalizedDate, {
-        unificar: unify && transactions.length > 1,
-        descricao: customDesc.trim() || undefined,
+        unificar: batchMode === 'unificar' && transactions.length > 1,
+        agruparExtrato: batchMode === 'agrupar_extrato' && transactions.length > 1,
+        descricao: customDesc.trim() || (batchMode === 'agrupar_extrato' ? defaultUnifiedDesc : undefined),
       });
     } finally {
       setIsSubmitting(false);
@@ -252,51 +269,123 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
             </div>
           </div>
 
-          {/* Opção de Unificar Valores (PIX Único) */}
+          {/* Modo de exibição no extrato bancário */}
           {transactions.length > 1 && (
-            <div
-              className={cn(
-                "p-4 rounded-xl border transition cursor-pointer",
-                unify
-                  ? "bg-primary/10 border-primary/40 shadow-sm shadow-primary/20"
-                  : "bg-surface/40 border-white/10 hover:border-white/20"
-              )}
-              onClick={() => setUnify(!unify)}
-            >
-              <div className="flex items-start gap-3">
-                <input
-                  type="checkbox"
-                  id="unify-batch-pay"
-                  checked={unify}
-                  onChange={(e) => setUnify(e.target.checked)}
-                  onClick={(e) => e.stopPropagation()}
-                  className="mt-0.5 w-4 h-4 rounded accent-primary cursor-pointer shrink-0"
-                />
-                <div className="flex-1 min-w-0">
-                  <label htmlFor="unify-batch-pay" className="text-xs font-bold text-on-surface cursor-pointer flex items-center gap-1.5">
-                    <Layers size={15} className="text-primary" />
-                    Unificar lançamentos em um único pagamento no extrato (PIX Único)
-                  </label>
-                  <p className="text-[11px] text-on-surface-variant mt-1 leading-relaxed">
-                    Gera <strong>1 único lançamento de {totalConsolidado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong> no extrato bancário para bater 1 para 1 com o PIX. As {transactions.length} parcelas selecionadas serão quitadas e os números dos boletos/documentos ficarão salvos no histórico detalhado.
-                  </p>
+            <div className="space-y-2.5">
+              <label className="block text-xs font-bold text-on-surface-variant uppercase tracking-wider">
+                Como exibir este lote no Extrato do Banco
+              </label>
 
-                  {unify && (
-                    <div className="mt-3 pt-3 border-t border-primary/20 space-y-2" onClick={(e) => e.stopPropagation()}>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-primary">
-                        Descrição do Lançamento Consolidado (Opcional):
-                      </label>
-                      <input
-                        type="text"
-                        value={customDesc}
-                        placeholder={defaultUnifiedDesc}
-                        onChange={(e) => setCustomDesc(e.target.value)}
-                        className="w-full bg-surface-variant/30 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-on-surface outline-none focus:border-primary"
-                      />
-                    </div>
-                  )}
+              {/* Opção 1: Agrupar visualmente no extrato mantendo os lançamentos individuais */}
+              <div
+                className={cn(
+                  "p-3.5 rounded-xl border transition cursor-pointer",
+                  batchMode === 'agrupar_extrato'
+                    ? "bg-emerald-500/10 border-emerald-500/40 shadow-sm shadow-emerald-500/10"
+                    : "bg-surface/40 border-white/10 hover:border-white/20"
+                )}
+                onClick={() => setBatchMode('agrupar_extrato')}
+              >
+                <div className="flex items-start gap-3">
+                  <input
+                    type="radio"
+                    name="batch-pay-mode"
+                    id="mode-agrupar-extrato"
+                    checked={batchMode === 'agrupar_extrato'}
+                    onChange={() => setBatchMode('agrupar_extrato')}
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-0.5 w-4 h-4 accent-emerald-500 cursor-pointer shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <label htmlFor="mode-agrupar-extrato" className="text-xs font-bold text-on-surface cursor-pointer flex flex-wrap items-center gap-1.5">
+                      <Layers size={15} className="text-emerald-400" />
+                      Agrupar no Extrato do Banco (Mantém histórico individual)
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-black uppercase">
+                        Ideal para Folha / Remessa
+                      </span>
+                    </label>
+                    <p className="text-[11px] text-on-surface-variant mt-1 leading-relaxed">
+                      No <strong>Extrato do Banco</strong> aparece <strong>1 única saída de {totalConsolidado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong> (igual ao extrato bancário, com botão para abrir e ver os {transactions.length} nomes). Em <strong>Lançamentos, Fornecedores e Relatórios</strong>, os {transactions.length} registros individuais continuam intactos.
+                    </p>
+                  </div>
                 </div>
               </div>
+
+              {/* Opção 2: Separados */}
+              <div
+                className={cn(
+                  "p-3 rounded-xl border transition cursor-pointer",
+                  batchMode === 'separado'
+                    ? "bg-primary/10 border-primary/40"
+                    : "bg-surface/40 border-white/10 hover:border-white/20"
+                )}
+                onClick={() => setBatchMode('separado')}
+              >
+                <div className="flex items-start gap-3">
+                  <input
+                    type="radio"
+                    name="batch-pay-mode"
+                    id="mode-separado"
+                    checked={batchMode === 'separado'}
+                    onChange={() => setBatchMode('separado')}
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-0.5 w-4 h-4 accent-primary cursor-pointer shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <label htmlFor="mode-separado" className="text-xs font-bold text-on-surface cursor-pointer">
+                      Baixar separados (aparece 1 linha por item no extrato do banco)
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Opção 3: Unificar (mesclar em 1 único registro) */}
+              <div
+                className={cn(
+                  "p-3 rounded-xl border transition cursor-pointer",
+                  batchMode === 'unificar'
+                    ? "bg-amber-500/10 border-amber-500/40"
+                    : "bg-surface/40 border-white/10 hover:border-white/20"
+                )}
+                onClick={() => setBatchMode('unificar')}
+              >
+                <div className="flex items-start gap-3">
+                  <input
+                    type="radio"
+                    name="batch-pay-mode"
+                    id="mode-unificar"
+                    checked={batchMode === 'unificar'}
+                    onChange={() => setBatchMode('unificar')}
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-0.5 w-4 h-4 accent-amber-500 cursor-pointer shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <label htmlFor="mode-unificar" className="text-xs font-bold text-on-surface cursor-pointer">
+                      Mesclar em 1 único lançamento (PIX Único do mesmo fornecedor)
+                    </label>
+                    <p className="text-[11px] text-on-surface-variant mt-0.5">
+                      Substitui as {transactions.length} parcelas por 1 único registro no sistema (ideal para vários boletos do mesmo fornecedor).
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {(batchMode === 'agrupar_extrato' || batchMode === 'unificar') && (
+                <div className="pt-1 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-primary">
+                    {batchMode === 'agrupar_extrato'
+                      ? 'Nome do Lote no Extrato Bancário:'
+                      : 'Descrição do Lançamento Consolidado (Opcional):'}
+                  </label>
+                  <input
+                    type="text"
+                    value={customDesc}
+                    placeholder={defaultUnifiedDesc}
+                    onChange={(e) => setCustomDesc(e.target.value)}
+                    className="w-full bg-surface-variant/30 border border-white/15 rounded-lg px-3 py-2 text-xs text-on-surface outline-none focus:border-primary"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -392,7 +481,9 @@ const BatchPayModal: React.FC<BatchPayModalProps> = ({
             <CheckCircle2 size={16} />
             {isSubmitting
               ? 'Processando...'
-              : unify
+              : batchMode === 'agrupar_extrato'
+              ? `Baixar e Agrupar no Extrato (${transactions.length})`
+              : batchMode === 'unificar'
               ? `Confirmar Pagamento Unificado (${transactions.length})`
               : `Confirmar Baixa (${transactions.length})`}
           </button>

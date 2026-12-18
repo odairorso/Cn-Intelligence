@@ -111,7 +111,7 @@ type AppDataActions = {
   updateTransaction: (id: string, data: Partial<Transaction>) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
-  markAsPaidBatch: (itemsOrIds: (string | { id: string; juros?: number })[], banco?: string, dataPagamento?: string, options?: { unificar?: boolean; descricao?: string; empresa?: string }) => Promise<void>;
+  markAsPaidBatch: (itemsOrIds: (string | { id: string; juros?: number })[], banco?: string, dataPagamento?: string, options?: { unificar?: boolean; agruparExtrato?: boolean; descricao?: string; empresa?: string }) => Promise<void>;
   undoUnifyBatch: (id: string) => Promise<void>;
   importOFX: (ofxData: any[]) => Promise<void>;
   fixReceitasTipo: () => Promise<number>;
@@ -542,7 +542,7 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
     itemsOrIds: (string | { id: string; juros?: number })[],
     banco?: string,
     dataPagamento?: string,
-    options?: { unificar?: boolean; descricao?: string; empresa?: string }
+    options?: { unificar?: boolean; agruparExtrato?: boolean; descricao?: string; empresa?: string }
   ) => {
     if (!Array.isArray(itemsOrIds) || itemsOrIds.length === 0) return;
     const items = itemsOrIds.map(item => (typeof item === 'string' ? { id: item } : item));
@@ -578,12 +578,23 @@ export const AppDataProvider = ({ children }: AppDataProviderProps) => {
           status: 'PAGO',
           banco: banco || t.banco,
           pagamento: dataPag,
-          juros: jurosVal
+          juros: jurosVal,
+          ...(result?.agrupadoExtrato
+            ? {
+                lote_pagamento_id: result.lote_pagamento_id || null,
+                lote_pagamento_descricao: result.lote_pagamento_descricao || null,
+              }
+            : {}),
         };
       }
       return t;
     }));
-    showNotification(`${ids.length} lançamento(s) marcados como pagos!`, 'success');
+    showNotification(
+      result?.agrupadoExtrato
+        ? `${ids.length} lançamento(s) baixados individualmente e agrupados em 1 linha no extrato do banco!`
+        : `${ids.length} lançamento(s) marcados como pagos!`,
+      'success'
+    );
   }, [showNotification]);
 
   // --------------------------------------------------------------

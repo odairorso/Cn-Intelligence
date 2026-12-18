@@ -26,6 +26,8 @@ export const TransactionSchema = z.object({
   conciliado_ofx: z.boolean().optional().nullable(),
   ofx_fitid: z.string().optional().nullable(),
   juros: z.coerce.number().finite("Juros inválido").optional().nullable(),
+  lote_pagamento_id: z.string().uuid().optional().nullable(),
+  lote_pagamento_descricao: z.string().max(255).optional().nullable(),
 });
 
 export const TransactionBatchSchema = z.array(TransactionSchema);

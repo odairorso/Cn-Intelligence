@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { sql, parseDateToPg, transaction } from '../_db.js';
 import { normalizeBoletoNumber, sanitizeObject, handleError, getContaContabilId, moneyForInsert, isValidYear, isValidMonth } from '../_utils.js';
 import { TransactionSchema, TransactionBatchSchema } from '../_schemas.js';
@@ -350,6 +351,8 @@ export async function handleTransactionById(req, res) {
           }
         } else {
           fields.push(sql`paid_at = NULL`);
+          fields.push(sql`lote_pagamento_id = NULL`);
+          fields.push(sql`lote_pagamento_descricao = NULL`);
         }
       }
       if (body.banco !== undefined) {
@@ -557,10 +560,12 @@ export async function handleTransactionsBatch(req, res) {
           // Offset by index milliseconds to guarantee absolute ordering on batch insert
           const createdAt = new Date(baseTime + index).toISOString();
           const paidAt = tx.status === 'PAGO' ? createdAt : null;
-          return sql`(${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${uid}, ${createdAt}, ${paidAt})`;
+          const loteId = tx.status === 'PAGO' && tx.lote_pagamento_id ? tx.lote_pagamento_id : null;
+          const loteDesc = loteId && tx.lote_pagamento_descricao ? String(tx.lote_pagamento_descricao).trim().slice(0, 255) : null;
+          return sql`(${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${loteId}, ${loteDesc}, ${uid}, ${createdAt}, ${paidAt})`;
         });
 
-        const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, created_by, created_at, paid_at)
+        const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, lote_pagamento_id, lote_pagamento_descricao, created_by, created_at, paid_at)
           VALUES ${sql.join(values, sql`, `)}
           ON CONFLICT DO NOTHING
           RETURNING id, numero_boleto`;
@@ -584,8 +589,10 @@ export async function handleTransactionsBatch(req, res) {
             const roundedVal = moneyForInsert(tx.valor);
             const createdAt = new Date(baseTime + p.i).toISOString();
             const paidAt = tx.status === 'PAGO' ? createdAt : null;
-            const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, created_by, created_at, paid_at)
-              VALUES (${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${uid}, ${createdAt}, ${paidAt})
+            const loteId = tx.status === 'PAGO' && tx.lote_pagamento_id ? tx.lote_pagamento_id : null;
+            const loteDesc = loteId && tx.lote_pagamento_descricao ? String(tx.lote_pagamento_descricao).trim().slice(0, 255) : null;
+            const inserted = await sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, banco, tipo, numero_boleto, conta_contabil_id, centro_custo_id, lote_pagamento_id, lote_pagamento_descricao, created_by, created_at, paid_at)
+              VALUES (${uid}, ${tx.fornecedor}, ${tx.descricao || '-'}, ${tx.empresa || 'Geral'}, ${vDate}, ${pDate}, ${roundedVal}, ${tx.status || 'PENDENTE'}, ${bancoVal}, ${tx.tipo}, ${tx.numero_boleto || null}, ${resolvedCcId ?? null}, ${tx.centro_custo_id ?? null}, ${loteId}, ${loteDesc}, ${uid}, ${createdAt}, ${paidAt})
               ON CONFLICT DO NOTHING
               RETURNING id`;
             if (inserted.length === 0) continue; // boleto já importado
@@ -612,7 +619,7 @@ export async function handleTransactionsBatchUpdate(req, res) {
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária' });
   const isAdmin = req.authRole === 'admin';
 
-  const { ids: rawIds, items, jurosMap, banco, dataPagamento, unificar, descricaoUnificada, empresa: empresaParam } = req.body;
+  const { ids: rawIds, items, jurosMap, banco, dataPagamento, unificar, agruparExtrato, descricaoUnificada, empresa: empresaParam } = req.body;
   const ids = (Array.isArray(items)
     ? items.map(it => (it && typeof it === 'object' ? String(it.id) : String(it)))
     : (Array.isArray(rawIds) ? rawIds.map(String) : [])
@@ -810,11 +817,28 @@ ${compositionLines.join('\n')}`;
     } }
 
     // Execute batch status + juros updates atomically
+    const shouldGroupExtract = Boolean(agruparExtrato) && ids.length > 1;
+    const loteId = shouldGroupExtract ? crypto.randomUUID() : null;
+    const loteDesc = shouldGroupExtract
+      ? ((descricaoUnificada && String(descricaoUnificada).trim())
+          ? String(descricaoUnificada).trim().slice(0, 255)
+          : `Lote de pagamento (${ids.length} itens)`)
+      : null;
+
     await transaction(async () => {
-      await sql`UPDATE transactions
-        SET status = 'PAGO', banco = ${bancoValue}, pagamento = ${pDate},
-            paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
-        WHERE ${ownership} AND id = ANY(${ids}::uuid[])`;
+      if (shouldGroupExtract) {
+        await sql`UPDATE transactions
+          SET status = 'PAGO', banco = ${bancoValue}, pagamento = ${pDate},
+              paid_at = COALESCE(paid_at, NOW()), updated_at = NOW(),
+              lote_pagamento_id = ${loteId}::uuid,
+              lote_pagamento_descricao = ${loteDesc}
+          WHERE ${ownership} AND id = ANY(${ids}::uuid[])`;
+      } else {
+        await sql`UPDATE transactions
+          SET status = 'PAGO', banco = ${bancoValue}, pagamento = ${pDate},
+              paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
+          WHERE ${ownership} AND id = ANY(${ids}::uuid[])`;
+      }
 
       const idsWithJuros = ids.filter((id) => {
         const v = finalJurosMap ? finalJurosMap[id] : undefined;
@@ -832,7 +856,12 @@ ${compositionLines.join('\n')}`;
         `;
       }
     });
-    return res.json({ message: 'Updated successfully' });
+    return res.json({
+      message: 'Updated successfully',
+      ...(shouldGroupExtract
+        ? { agrupadoExtrato: true, lote_pagamento_id: loteId, lote_pagamento_descricao: loteDesc }
+        : {}),
+    });
   } catch (e) {
     return handleError(res, e, 'transactions.js handleTransactionsBatchUpdate');
   }
