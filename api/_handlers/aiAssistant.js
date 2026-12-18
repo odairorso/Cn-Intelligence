@@ -1217,10 +1217,10 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
   const models = [...new Set([
     process.env.GEMINI_MODEL,
+    'gemini-3.8-flash',
     'gemini-2.5-flash',
     'gemini-flash-lite-latest',
     'gemini-3.5-flash',
-    'gemini-2.0-flash',
   ].filter(Boolean))];
 
   let answer = '';

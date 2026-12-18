@@ -27,9 +27,11 @@ export async function handleExtractFolha(req, res) {
     const ai = new GoogleGenAI({ apiKey });
     const modelsToTry = [...new Set([
       process.env.GEMINI_MODEL,
+      'gemini-3.8-flash',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash',
+      'gemini-flash-latest',
     ].filter(Boolean))];
 
     const prompt = `Você é um especialista em folha de pagamento brasileira.
@@ -64,40 +66,66 @@ REGRAS OBRIGATÓRIAS:
       },
     ];
 
-    let responseText = '';
-    let lastError = null;
-    for (const modelName of modelsToTry) {
+    const callModel = async (modelName, timeoutMs = 15000) => {
       const startedAt = Date.now();
       let timer;
       try {
         const config = {
           responseMimeType: 'application/json',
           temperature: 0,
-          httpOptions: { timeout: 25000 },
         };
         if (/^gemini-2\.5-(flash|flash-lite)$/.test(modelName)) {
           config.thinkingConfig = { thinkingBudget: 0 };
         }
         const callPromise = ai.models.generateContent({ model: modelName, contents, config });
         const timeoutPromise = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`Timeout no modelo ${modelName}`)), 25000);
+          timer = setTimeout(() => reject(new Error(`Timeout no modelo ${modelName}`)), timeoutMs);
         });
         const response = await Promise.race([callPromise, timeoutPromise]);
-        responseText = typeof response?.text === 'string' ? response.text : '';
-        if (responseText.trim()) {
-          console.log(`[extract-folha] IA OK modelo=${modelName} em ${Date.now() - startedAt}ms`);
-          break;
-        }
-      } catch (err) {
-        lastError = err;
-        console.warn(`[extract-folha] Modelo ${modelName} falhou:`, err?.message || err);
+        const text = (typeof response?.text === 'string' ? response.text : '') || response?.response?.text?.() || '';
+        if (!text.trim()) throw new Error('resposta vazia');
+        console.log(`[extract-folha] IA OK modelo=${modelName} em ${Date.now() - startedAt}ms`);
+        return text;
       } finally {
         clearTimeout(timer);
+      }
+    };
+
+    let responseText = '';
+    const modelErrors = [];
+
+    // Corrida entre os 2 primeiros modelos para resposta rápida e imune a instabilidade
+    const topTwo = modelsToTry.slice(0, 2);
+    if (topTwo.length > 0) {
+      try {
+        responseText = await Promise.any(topTwo.map((m) => callModel(m, 15000)));
+      } catch (aggErr) {
+        const errs = Array.isArray(aggErr?.errors) ? aggErr.errors : [aggErr];
+        errs.forEach((e, idx) => {
+          const msg = e?.message || String(e);
+          modelErrors.push(`${topTwo[idx] || 'modelo'}: ${msg.slice(0, 140)}`);
+          console.warn(`[extract-folha] Modelo ${topTwo[idx]} falhou:`, msg);
+        });
       }
     }
 
     if (!responseText.trim()) {
-      return res.status(502).json({ error: lastError?.message || 'Não foi possível ler o arquivo com IA.' });
+      for (const modelName of modelsToTry.slice(2)) {
+        try {
+          responseText = await callModel(modelName, 15000);
+          if (responseText.trim()) break;
+        } catch (err) {
+          const msg = err?.message || String(err);
+          modelErrors.push(`${modelName}: ${msg.slice(0, 140)}`);
+          console.warn(`[extract-folha] Modelo ${modelName} falhou:`, msg);
+        }
+      }
+    }
+
+    if (!responseText.trim()) {
+      return res.status(502).json({
+        error: `Não foi possível ler o arquivo com IA (${modelErrors.join(' | ').slice(0, 320) || 'modelos indisponíveis'}).`,
+      });
     }
 
     const cleanedJson = responseText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
