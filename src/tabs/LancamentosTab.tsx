@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo, useDeferredValue } from 'r
 import {
   Search, ChevronLeft, ChevronRight, Check, Edit, Trash2, Plus, Loader2, RefreshCw,
 } from 'lucide-react';
-import type { Transaction } from '../types';
+import type { Transaction, ContaContabil } from '../types';
 import {
   cn, toDisplayDate, dateSortKey, formatBRL, isRevenueTransaction,
 } from '../lib/utils';
@@ -10,18 +10,29 @@ import { PAGE_SIZE } from '../lib/constants';
 
 interface LancamentosTabProps {
   transactions: Transaction[];
+  contasContabeis?: ContaContabil[];
+  companyOptions?: string[];
   onMarkAsPaid: (tx: Transaction) => void;
   onMarkAsPaidBatch: (txs: Transaction[]) => void;
   deleteTransaction: (id: string) => void;
   setShowNewTxModal: (show: boolean) => void;
   setEditingTx: (tx: Transaction) => void;
-  onLoadMore?: (append?: boolean, year?: string, month?: string, search?: string, status?: string) => void;
+  onLoadMore?: (
+    append?: boolean,
+    year?: string,
+    month?: string,
+    search?: string,
+    status?: string,
+    contaContabilId?: number,
+    empresa?: string
+  ) => void;
   isLoadingMore?: boolean;
   hasMoreTransactions?: boolean;
 }
 
 const LancamentosTab = React.memo(({
-  transactions, onMarkAsPaid, onMarkAsPaidBatch, deleteTransaction, setShowNewTxModal, setEditingTx,
+  transactions, contasContabeis = [], companyOptions = [],
+  onMarkAsPaid, onMarkAsPaidBatch, deleteTransaction, setShowNewTxModal, setEditingTx,
   onLoadMore, isLoadingMore, hasMoreTransactions
 }: LancamentosTabProps) => {
   const [filter, setFilter] = useState(() => {
@@ -38,6 +49,12 @@ const LancamentosTab = React.memo(({
   });
   const [specialFilter, setSpecialFilter] = useState(() => {
     try { return sessionStorage.getItem('cn_lancamentos_specialFilter') || 'TODOS'; } catch { return 'TODOS'; }
+  });
+  const [contaFilter, setContaFilter] = useState(() => {
+    try { return sessionStorage.getItem('cn_lancamentos_contaFilter') || 'TODOS'; } catch { return 'TODOS'; }
+  });
+  const [empresaFilter, setEmpresaFilter] = useState(() => {
+    try { return sessionStorage.getItem('cn_lancamentos_empresaFilter') || 'TODOS'; } catch { return 'TODOS'; }
   });
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() => {
     try { return (sessionStorage.getItem('cn_lancamentos_sortOrder') as 'desc' | 'asc') || 'desc'; } catch { return 'desc'; }
@@ -69,6 +86,14 @@ const LancamentosTab = React.memo(({
   }, [specialFilter]);
 
   useEffect(() => {
+    try { sessionStorage.setItem('cn_lancamentos_contaFilter', contaFilter); } catch { /* ignore */ }
+  }, [contaFilter]);
+
+  useEffect(() => {
+    try { sessionStorage.setItem('cn_lancamentos_empresaFilter', empresaFilter); } catch { /* ignore */ }
+  }, [empresaFilter]);
+
+  useEffect(() => {
     try { sessionStorage.setItem('cn_lancamentos_sortOrder', sortOrder); } catch { /* ignore */ }
   }, [sortOrder]);
 
@@ -82,28 +107,37 @@ const LancamentosTab = React.memo(({
 
   // Busca no servidor ao mudar filtros (debounce para o texto)
   // Usa ref para evitar busca no mount inicial se os filtros forem padrões
+  const parsedContaId = contaFilter !== 'TODOS' && Number.isFinite(Number(contaFilter)) ? Number(contaFilter) : undefined;
+  const parsedEmpresa = empresaFilter !== 'TODOS' ? empresaFilter : undefined;
+
   const isFirstRender = useRef(true);
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
-      const hasActiveFilters = filter !== '' || statusFilter !== 'TODOS' || monthFilter !== 'TODOS' || yearFilter !== 'TODOS';
+      const hasActiveFilters =
+        filter !== '' ||
+        statusFilter !== 'TODOS' ||
+        monthFilter !== 'TODOS' ||
+        yearFilter !== 'TODOS' ||
+        contaFilter !== 'TODOS' ||
+        empresaFilter !== 'TODOS';
       if (!hasActiveFilters) {
         return;
       }
     }
     if (onLoadMore) {
       const timer = setTimeout(() => {
-        onLoadMore(false, yearFilter, monthFilter, filter, statusFilter);
-      }, 500);
+        onLoadMore(false, yearFilter, monthFilter, filter, statusFilter, parsedContaId, parsedEmpresa);
+      }, 400);
       return () => clearTimeout(timer);
     }
-  }, [filter, yearFilter, monthFilter, statusFilter]);
+  }, [filter, yearFilter, monthFilter, statusFilter, contaFilter, empresaFilter]);
 
   // A seleção precisa acompanhar o filtro: itens que saem da tela continuavam
   // marcados e o botão "Receber N" agia sobre lançamentos invisíveis.
   useEffect(() => {
     setSelectedMap(new Map());
-  }, [filter, yearFilter, monthFilter, statusFilter, specialFilter]);
+  }, [filter, yearFilter, monthFilter, statusFilter, specialFilter, contaFilter, empresaFilter]);
 
   // Extrair meses e anos únicos para os filtros
   const availableYears = useMemo(() => {
@@ -262,13 +296,18 @@ const LancamentosTab = React.memo(({
         }
       }
 
-      return matchesSearch && matchesStatus && matchesMonth && matchesYear && matchesSpecialFilter(tx);
+      const matchesConta = contaFilter === 'TODOS' || Number(tx.conta_contabil_id) === Number(contaFilter);
+      const matchesEmpresa =
+        empresaFilter === 'TODOS' ||
+        normalizeText(tx.empresa) === normalizeText(empresaFilter);
+
+      return matchesSearch && matchesStatus && matchesMonth && matchesYear && matchesConta && matchesEmpresa && matchesSpecialFilter(tx);
     })
       // Chave calculada uma vez por item, em vez de 2x por comparação do sort.
       .map((tx) => ({ tx, key: dateSortKey(tx.vencimento) }))
       .sort((a, b) => (sortOrder === 'desc' ? b.key - a.key : a.key - b.key))
       .map((item) => item.tx);
-  }, [transactions, deferredFilter, statusFilter, monthFilter, yearFilter, specialFilter, sortOrder]);
+  }, [transactions, deferredFilter, statusFilter, monthFilter, yearFilter, contaFilter, empresaFilter, specialFilter, sortOrder]);
 
   // Reset page when filters change, avoiding initial mount reset
   const isFirstPageResetRef = useRef(true);
@@ -278,7 +317,7 @@ const LancamentosTab = React.memo(({
       return;
     }
     setPage(0);
-  }, [deferredFilter, statusFilter, monthFilter, yearFilter, specialFilter, sortOrder]);
+  }, [deferredFilter, statusFilter, monthFilter, yearFilter, contaFilter, empresaFilter, specialFilter, sortOrder]);
   // Preserve selection when filters change (do not clear)
   // The selection will automatically stay consistent with the filtered list.
   // If needed, we could prune IDs that are no longer in the filtered view elsewhere.
@@ -346,6 +385,42 @@ const LancamentosTab = React.memo(({
             />
           </div>
 
+
+          <select
+            className={cn(
+              "bg-background/60 border text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150 max-w-[230px]",
+              contaFilter !== 'TODOS' ? "border-primary/60 text-primary font-bold" : "border-surface-variant"
+            )}
+            value={contaFilter}
+            onChange={(e) => setContaFilter(e.target.value)}
+            title="Filtrar por Conta Contábil"
+          >
+            <option value="TODOS" className="bg-surface text-on-surface font-normal">Todas as Contas</option>
+            {contasContabeis
+              .filter((c) => c.ativo !== false)
+              .map((c) => (
+                <option key={c.id} value={String(c.id)} className="bg-surface text-on-surface font-normal">
+                  {c.codigo} - {c.nome}
+                </option>
+              ))}
+          </select>
+
+          <select
+            className={cn(
+              "bg-background/60 border text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150",
+              empresaFilter !== 'TODOS' ? "border-primary/60 text-primary font-bold" : "border-surface-variant"
+            )}
+            value={empresaFilter}
+            onChange={(e) => setEmpresaFilter(e.target.value)}
+            title="Filtrar por Empresa"
+          >
+            <option value="TODOS" className="bg-surface text-on-surface font-normal">Todas Empresas</option>
+            {companyOptions.map((emp) => (
+              <option key={emp} value={emp} className="bg-surface text-on-surface font-normal">
+                {emp}
+              </option>
+            ))}
+          </select>
 
           <select
             className="bg-background/60 border border-surface-variant text-on-surface text-sm rounded-lg px-3 py-2 outline-none focus:border-primary/60 hover:bg-surface-variant/30 transition-colors duration-150"
@@ -659,7 +734,7 @@ const LancamentosTab = React.memo(({
       <div className="flex justify-center pt-4 border-t border-surface-variant">
         {hasMoreTransactions ? (
           <button
-            onClick={() => onLoadMore?.(true, yearFilter, monthFilter, filter, statusFilter)}
+            onClick={() => onLoadMore?.(true, yearFilter, monthFilter, filter, statusFilter, parsedContaId, parsedEmpresa)}
             disabled={isLoadingMore}
             className="flex items-center gap-2 px-6 py-3 bg-primary/10 text-primary rounded-xl text-sm font-bold hover:bg-primary/20 transition disabled:opacity-50"
           >

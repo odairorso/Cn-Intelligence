@@ -1963,12 +1963,20 @@ export default function App() {
             {activeTab === 'lancamentos' && (
               <LancamentosTab
                 transactions={transactions}
+                contasContabeis={safeContasContabeis}
+                companyOptions={safeCompanyOptions}
                 onMarkAsPaid={handleMarkAsPaidClick}
                 onMarkAsPaidBatch={handleMarkAsPaidBatchClick}
                 deleteTransaction={deleteTransaction}
                 setShowNewTxModal={setShowNewTxModal}
                 setEditingTx={setEditingTx}
-                onLoadMore={(append, year, month, search, status) => fetchTransactions(append, year, month, search, undefined, { status })}
+                onLoadMore={(append, year, month, search, status, contaContabilId, empresa) =>
+                  fetchTransactions(append, year, month, search, undefined, {
+                    status,
+                    conta_contabil_id: contaContabilId,
+                    empresa,
+                  })
+                }
                 isLoadingMore={isLoadingMore}
                 hasMoreTransactions={hasMoreTransactions}
               />

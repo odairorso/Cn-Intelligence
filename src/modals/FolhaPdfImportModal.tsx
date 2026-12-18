@@ -125,6 +125,10 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
       setErrorMsg('Informe a data de vencimento.');
       return;
     }
+    if (status === 'PAGO' && !banco) {
+      setErrorMsg('Selecione o Banco para lançamentos marcados como PAGO (assim eles aparecem no Extrato do Banco).');
+      return;
+    }
     if (status === 'PAGO' && !pagamento) {
       setErrorMsg('Informe a data de pagamento para lançamentos marcados como PAGO.');
       return;
@@ -327,13 +331,13 @@ export const FolhaPdfImportModal: React.FC<FolhaPdfImportModalProps> = ({
 
             {status === 'PAGO' && (
               <div>
-                <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">Banco</label>
+                <label className="block text-[10px] font-black uppercase text-primary mb-1">Banco * (para o Extrato)</label>
                 <select
                   value={banco}
                   onChange={(e) => setBanco(e.target.value)}
-                  className="w-full bg-[#161b2a] border border-white/10 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
+                  className="w-full bg-[#161b2a] border border-primary/40 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-primary"
                 >
-                  <option value="">Não informado</option>
+                  <option value="">Selecione o banco...</option>
                   {banks.filter((b) => b.ativo).map((b) => (
                     <option key={b.id} value={b.nome}>{b.nome}</option>
                   ))}
