@@ -1192,9 +1192,105 @@ function buildFallbackAnswer(snapshot, reason) {
   ].join('\n');
 }
 
+function decodeLinhaDigitavelBoleto(text) {
+  const raw = String(text || '');
+  // Captura sequência de linha digitável bancária (47 dígitos com pontos/espaços opcionais)
+  const m = raw.match(/(?:\d[\d.\s-]{45,62}\d)/);
+  if (!m) return null;
+  const digits = m[0].replace(/\D/g, '');
+  if (digits.length !== 47) return null;
+
+  const bankNames = {
+    '001': 'Banco do Brasil',
+    '033': 'Santander',
+    '104': 'Caixa Econômica',
+    '237': 'Bradesco',
+    '341': 'Itaú',
+    '748': 'Sicredi',
+    '756': 'Sicoob',
+    '077': 'Inter',
+    '260': 'Nubank',
+  };
+  const bankCode = digits.slice(0, 3);
+  const fator = Number(digits.slice(33, 37));
+  const valorCentavos = Number(digits.slice(37, 47));
+  const valor = Number.isFinite(valorCentavos) && valorCentavos > 0 ? Math.round(valorCentavos) / 100 : null;
+
+  let vencimento = null;
+  if (Number.isFinite(fator) && fator >= 1000) {
+    // Novo ciclo FEBRABAN vigente desde 22/02/2025 (fator 1000 = 22/02/2025)
+    const ms = Date.UTC(2025, 1, 22) + (fator - 1000) * 86400000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const yyyy = d.getUTCFullYear();
+      vencimento = `${dd}/${mm}/${yyyy}`;
+    }
+  }
+
+  return {
+    linha_digitavel: digits,
+    banco_emissor: bankNames[bankCode] || `Banco ${bankCode}`,
+    valor,
+    vencimento,
+  };
+}
+
+function convertSchemaToOpenAi(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  const out = {};
+  if (schema.type) out.type = String(schema.type).toLowerCase();
+  if (schema.description) out.description = schema.description;
+  if (Array.isArray(schema.enum)) out.enum = schema.enum;
+  if (Array.isArray(schema.required)) out.required = schema.required;
+  if (schema.properties && typeof schema.properties === 'object') {
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties)) {
+      out.properties[k] = convertSchemaToOpenAi(v);
+    }
+  }
+  if (schema.items) out.items = convertSchemaToOpenAi(schema.items);
+  return out;
+}
+
+function toOpenAiTools(decls) {
+  return decls.map((fn) => ({
+    type: 'function',
+    function: {
+      name: fn.name,
+      description: fn.description,
+      parameters: convertSchemaToOpenAi(fn.parameters) || { type: 'object', properties: {} },
+    },
+  }));
+}
+
+async function callDeepSeekApi(apiKey, payload, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`DeepSeek HTTP ${res.status}: ${errText.slice(0, 180)}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Núcleo reutilizável do Agente Financeiro CN (usado pelo Chat Web e pelo Telegram Bot).
- * Suporta texto puro e mídia multimodal (áudio de voz ou foto/PDF de boleto).
+ * Motor Híbrido: DeepSeek V3 (raciocínio + ferramentas + SQL) + Gemini Flash (áudio/foto/PDF e fallback).
  */
 export async function askCnFinancialAgent({ uid, role = 'user', question = '', history = [], channel = 'web', media = null }) {
   const isAdmin = role === 'admin';
@@ -1204,17 +1300,19 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   }
 
   const snapshot = await buildFinancialSnapshot(uid, isAdmin);
+  const deepseekKey = String(process.env.DEEPSEEK_API_KEY || '').trim();
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
 
-  if (!apiKey) {
+  if (!deepseekKey && !apiKey) {
     return {
-      answer: buildFallbackAnswer(snapshot, 'GEMINI_API_KEY ausente no servidor'),
+      answer: buildFallbackAnswer(snapshot, 'DEEPSEEK_API_KEY e GEMINI_API_KEY ausentes no servidor'),
       model: 'local-sql-fallback',
       snapshotMeta: { referencia: snapshot.referencia, vencidos: snapshot.vencidosResumo?.qtd || 0 },
     };
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+  const decodedBoleto = decodeLinhaDigitavelBoleto(cleanQuestion);
   const historyText = Array.isArray(history)
     ? history
         .slice(-6)
@@ -1254,6 +1352,9 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '</database_snapshot>',
     historyText ? `\n<recent_history>\n${historyText}\n</recent_history>` : '',
     mediaInstruction ? `\n<media_context>\n${mediaInstruction}\n</media_context>` : '',
+    decodedBoleto
+      ? `\n<boleto_decodificado_automaticamente>\n${JSON.stringify(decodedBoleto)}\n</boleto_decodificado_automaticamente>\nATENÇÃO: O usuário enviou uma linha digitável válida (valor exato ${decodedBoleto.valor ? fmtBRL(decodedBoleto.valor) : 'não informado'}, vencimento ${decodedBoleto.vencimento || 'não informado'}, banco emissor ${decodedBoleto.banco_emissor}). Use buscar_lancamentos filtrando por esse valor (valor_min/valor_max) para conferir se este boleto já está lançado no sistema antes de responder.`
+      : '',
     cleanQuestion ? `\n<user_question>\n${cleanQuestion}\n</user_question>` : '',
   ].filter(Boolean).join('\n');
 
@@ -1267,14 +1368,8 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   ];
   const scopedTools = [{ functionDeclarations: allowedDecls }];
 
-  const models = [...new Set([
-    process.env.GEMINI_MODEL,
-    'gemini-2.5-flash',
-    'gemini-flash-lite-latest',
-    'gemini-3.5-flash',
-  ].filter(Boolean))];
-
   const generateWithTimeout = async (modelName, contents, config, timeoutMs = 10000) => {
+    if (!ai) throw new Error('GEMINI_API_KEY ausente');
     let timer;
     try {
       const callPromise = ai.models.generateContent({
@@ -1295,6 +1390,123 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   let usedModel = '';
   let lastErrorMsg = 'nenhum modelo respondeu';
   const artifacts = { pdf: null };
+  let effectiveUserMessage = cleanQuestion;
+
+  // ── MOTOR 1 (PRINCIPAL): DeepSeek V3 (deepseek-chat) — raciocínio superior, rápido (~2–3s) e preciso ──
+  if (deepseekKey) {
+    try {
+      let mediaSummary = '';
+      if (media?.dataBase64 && ai) {
+        const mediaPrompt = media.type === 'audio'
+          ? 'Transcreva fielmente em português do Brasil o áudio enviado pelo usuário. Retorne APENAS o texto transcrito, sem comentários.'
+          : 'Extraia todos os dados financeiros deste documento/boleto (Beneficiário/Fornecedor, Pagador/Aluno, Valor exato em R$, Vencimento DD/MM/AAAA, Número do documento, Empresa/Unidade). Responda de forma objetiva em texto curto.';
+        const mediaResp = await generateWithTimeout(
+          'gemini-2.5-flash',
+          [
+            { text: mediaPrompt },
+            { inlineData: { mimeType: media.mimeType, data: media.dataBase64 } },
+          ],
+          { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+          12000
+        );
+        mediaSummary = String(mediaResp?.text || '').trim();
+        if (media.type === 'audio' && mediaSummary) {
+          effectiveUserMessage = `${cleanQuestion ? `${cleanQuestion} ` : ''}${mediaSummary}`.trim();
+        }
+      }
+
+      if (!media?.dataBase64 || mediaSummary) {
+        const dsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+        const openAiTools = toOpenAiTools(allowedDecls);
+        const dsMessages = [
+          { role: 'system', content: systemInstruction },
+          {
+            role: 'user',
+            content: mediaSummary
+              ? `${prompt}\n\n<midia_extraida tipo="${media?.type || 'arquivo'}">\n${mediaSummary}\n</midia_extraida>`
+              : prompt,
+          },
+        ];
+
+        let usedTools = false;
+        for (let step = 0; step < 3; step++) {
+          const dsResp = await callDeepSeekApi(
+            deepseekKey,
+            {
+              model: dsModel,
+              messages: dsMessages,
+              tools: openAiTools,
+              tool_choice: 'auto',
+              temperature: 0.1,
+            },
+            15000
+          );
+
+          const choice = dsResp?.choices?.[0]?.message;
+          if (!choice) break;
+
+          const toolCalls = Array.isArray(choice.tool_calls) ? choice.tool_calls : [];
+          if (toolCalls.length > 0) {
+            usedTools = true;
+            dsMessages.push(choice);
+            for (const tc of toolCalls) {
+              let parsedArgs = {};
+              try {
+                parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+              } catch { /* ignore malformed args */ }
+              const out = await executeAgentTool(
+                { name: tc.function?.name, args: parsedArgs },
+                uid,
+                role,
+                artifacts,
+                effectiveUserMessage
+              );
+              dsMessages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify(out),
+              });
+            }
+            continue;
+          }
+
+          answer = String(choice.content || '').trim();
+          if (answer) {
+            usedModel = usedTools ? `${dsModel} (agent)` : dsModel;
+            break;
+          }
+          break;
+        }
+
+        if (!answer && usedTools) {
+          dsMessages.push({
+            role: 'user',
+            content: 'Agora redija a resposta final clara e objetiva ao usuário com base nos dados retornados pelas ferramentas.',
+          });
+          const finalDs = await callDeepSeekApi(
+            deepseekKey,
+            { model: dsModel, messages: dsMessages, temperature: 0.1 },
+            12000
+          );
+          answer = String(finalDs?.choices?.[0]?.message?.content || '').trim();
+          if (answer) usedModel = `${dsModel} (agent)`;
+        }
+      }
+    } catch (dsErr) {
+      lastErrorMsg = `deepseek: ${dsErr?.message || String(dsErr)}`.slice(0, 140);
+      console.warn('[ai-assistant] DeepSeek falhou, usando fallback Gemini:', dsErr?.message || dsErr);
+    }
+  }
+
+  // ── MOTOR 2 (FALLBACK / MÍDIA): Gemini Flash ──
+  const models = !answer && ai
+    ? [...new Set([
+        process.env.GEMINI_MODEL,
+        'gemini-2.5-flash',
+        'gemini-flash-lite-latest',
+        'gemini-3.5-flash',
+      ].filter(Boolean))]
+    : [];
 
   for (const modelName of models) {
     try {
@@ -1327,7 +1539,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
           usedTools = true;
           const toolResults = [];
           for (const fc of fnCalls) {
-            const out = await executeAgentTool(fc, uid, role, artifacts, message);
+            const out = await executeAgentTool(fc, uid, role, artifacts, effectiveUserMessage);
             toolResults.push({ tool: fc.name, args: fc.args, result: out });
           }
           currentPrompt = `${currentPrompt}\n\n<tool_results step="${step + 1}">\n${JSON.stringify(toolResults)}\n</tool_results>\n\nSe os dados já respondem completamente ao usuário, dê a resposta final clara e objetiva. Se veio vazio por filtro muito restrito, você pode chamar buscar_lancamentos novamente com filtro mais amplo.`;
