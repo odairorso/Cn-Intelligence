@@ -26,30 +26,58 @@ async function sendChatAction(botToken, chatId, action = 'typing') {
   } catch { /* ignore */ }
 }
 
+// Divide respostas longas em blocos para o Telegram (limite de 4096 caracteres por mensagem)
+// em vez de cortar o texto e perder o final da resposta.
+function splitTelegramChunks(text, maxLen = 3500) {
+  const s = String(text || '');
+  if (s.length <= maxLen) return [s];
+  const chunks = [];
+  let rest = s;
+  while (rest.length > maxLen) {
+    let cut = rest.lastIndexOf('\n\n', maxLen);
+    if (cut < maxLen * 0.4) cut = rest.lastIndexOf('\n', maxLen);
+    if (cut < maxLen * 0.4) cut = maxLen;
+    const piece = rest.slice(0, cut).trim();
+    if (piece) chunks.push(piece);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.trim()) chunks.push(rest.trim());
+  return chunks.length ? chunks : [''];
+}
+
+function startTypingLoop(botToken, chatId, intervalMs = 4000) {
+  const timer = setInterval(() => { sendChatAction(botToken, chatId, 'typing'); }, intervalMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  return () => clearInterval(timer);
+}
+
 async function sendTelegramMessage(botToken, chatId, text) {
-  const safeHtml = markdownToTelegramHtml(text).slice(0, 4000);
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: safeHtml,
-      parse_mode: 'HTML',
-      disable_web_page_preview: true,
-    }),
-  });
-  if (!resp.ok) {
-    const plain = String(text || '').replace(/\*\*/g, '').slice(0, 4000);
-    await fetch(url, {
+  for (const chunk of splitTelegramChunks(text, 3500)) {
+    const safeHtml = markdownToTelegramHtml(chunk);
+    const useHtml = safeHtml.length <= 4096;
+    const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
-        text: plain,
+        text: useHtml ? safeHtml : chunk.slice(0, 4000),
+        ...(useHtml ? { parse_mode: 'HTML' } : {}),
         disable_web_page_preview: true,
       }),
-    }).catch(() => {});
+    });
+    if (!resp.ok) {
+      const plain = String(chunk || '').replace(/\*\*/g, '').slice(0, 4000);
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: plain,
+          disable_web_page_preview: true,
+        }),
+      }).catch(() => {});
+    }
   }
 }
 
@@ -89,9 +117,9 @@ async function loadRecentHistory(chatId) {
       SELECT role, content
       FROM telegram_messages
       WHERE chat_id = ${chatId}
-        AND created_at >= NOW() - INTERVAL '30 minutes'
+        AND created_at >= NOW() - INTERVAL '4 hours'
       ORDER BY created_at DESC
-      LIMIT 6
+      LIMIT 12
     `;
     return rows.reverse().map((r) => ({ role: r.role, text: r.content }));
   } catch {
@@ -104,8 +132,8 @@ async function saveMessagePair(chatId, userText, assistantText) {
     await sql`
       INSERT INTO telegram_messages (chat_id, role, content)
       VALUES
-        (${chatId}, 'user', ${String(userText || '').slice(0, 1000)}),
-        (${chatId}, 'assistant', ${String(assistantText || '').slice(0, 2000)})
+        (${chatId}, 'user', ${String(userText || '').slice(0, 1500)}),
+        (${chatId}, 'assistant', ${String(assistantText || '').slice(0, 4000)})
     `;
   } catch (e) {
     console.warn('[telegram] Falha ao salvar histórico:', e?.message || e);
@@ -248,14 +276,20 @@ export async function handleTelegramWebhook(req, res) {
     const uid = process.env.APP_UID || 'odair';
     const history = await loadRecentHistory(chatId);
 
-    const result = await askCnFinancialAgent({
-      uid,
-      role: 'admin',
-      question: text,
-      history,
-      channel: 'telegram',
-      media,
-    });
+    const stopTyping = startTypingLoop(botToken, chatId);
+    let result;
+    try {
+      result = await askCnFinancialAgent({
+        uid,
+        role: 'admin',
+        question: text,
+        history,
+        channel: 'telegram',
+        media,
+      });
+    } finally {
+      stopTyping();
+    }
 
     await saveMessagePair(chatId, userLogLabel, result.answer);
     await sendTelegramMessage(botToken, chatId, result.answer);
