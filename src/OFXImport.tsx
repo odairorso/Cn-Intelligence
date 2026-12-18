@@ -792,15 +792,20 @@ export const OFXImportTab: React.FC<OFXImportProps> = ({
                               disabled={row.duplicate}
                             />
                             {activeSearchIdx === idx && searchTerm && (
-                              <div className="absolute z-50 top-full left-0 right-0 mt-1 bg-[#1e1e2e] border border-white/10 rounded-lg shadow-2xl max-h-40 overflow-y-auto">
+                              <div
+                                className="absolute z-50 top-full left-0 right-0 mt-1 bg-[#1e1e2e] border border-white/10 rounded-lg shadow-2xl max-h-40 overflow-y-auto"
+                                onMouseDown={(e) => e.preventDefault()}
+                              >
                                 {suppliers
                                   .filter(s => normalizeSupplierName(s.nome).includes(normalizeSupplierName(searchTerm)))
                                   .slice(0, 8)
                                   .map(s => (
                                     <button
+                                      type="button"
                                       key={s.id || s.nome}
                                       className="w-full text-left px-3 py-2 text-xs hover:bg-primary/20 hover:text-primary transition-colors truncate"
-                                      onClick={() => {
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
                                         updateRow(idx, { fornecedor: s.nome });
                                         setActiveSearchIdx(-1);
                                         setSearchTerm('');

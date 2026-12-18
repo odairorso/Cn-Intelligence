@@ -195,8 +195,9 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], comp
     <div role="dialog" aria-modal="true" aria-label="Novo lançamento" className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm">
       <DialogA11y onClose={() => setShowNewTxModal(false)} />
       <motion.div
-        initial={{ scale: 0.9, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.12 }}
         className="glass-card p-10 w-full max-w-lg border border-white/10 shadow-[0_0_50px_rgba(0,0,0,0.5)] overflow-y-auto max-h-[90vh]"
 
       >
@@ -241,14 +242,18 @@ const NewTxModal = ({ suppliers, banks, contasContabeis, centrosCusto = [], comp
                   }}
                 />
                 {searchSupplier && (
-                  <div className="absolute z-[110] w-full mt-1 bg-[#161b2a] border border-white/10 rounded-lg shadow-xl max-h-60 overflow-y-auto">
+                  <div
+                    className="absolute z-[110] w-full mt-1 bg-[#161b2a] border border-white/10 rounded-lg shadow-xl max-h-60 overflow-y-auto"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
                     {filteredSuppliers.length > 0 ? (
                       filteredSuppliers.map(s => (
                         <div
                           key={s.id}
-                          className="px-4 py-2 text-sm hover:bg-white/5 cursor-pointer text-on-surface"
-                          onClick={() => {
-                            setFormData({ ...formData, fornecedor: s.nome });
+                          className="px-4 py-2 text-sm hover:bg-primary/20 hover:text-primary cursor-pointer text-on-surface select-none"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setFormData(prev => ({ ...prev, fornecedor: s.nome }));
                             setSearchSupplier('');
                           }}
                         >

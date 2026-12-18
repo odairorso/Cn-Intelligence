@@ -112,6 +112,7 @@ html.theme-navy body::after {
   html {
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
+    scrollbar-gutter: stable;
   }
 
   html.theme-light { color-scheme: light; }
