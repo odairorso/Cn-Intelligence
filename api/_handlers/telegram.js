@@ -2,6 +2,9 @@ import { sql } from '../_db.js';
 import { safeEqual, handleError } from '../_utils.js';
 import { askCnFinancialAgent } from './aiAssistant.js';
 
+const fmtBRL = (n) =>
+  Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
 function markdownToTelegramHtml(text) {
   const escaped = String(text || '')
     .replace(/&/g, '&amp;')
@@ -11,6 +14,16 @@ function markdownToTelegramHtml(text) {
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|\s)\*([^*\n]+?)\*(?=\s|[.,!?:;]|$)/g, '$1<b>$2</b>')
     .replace(/^[\t ]*\*\s+/gm, '• ');
+}
+
+async function sendChatAction(botToken, chatId, action = 'typing') {
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    });
+  } catch { /* ignore */ }
 }
 
 async function sendTelegramMessage(botToken, chatId, text) {
@@ -55,6 +68,21 @@ async function sendTelegramDocument(botToken, chatId, filename, buffer, caption)
   }
 }
 
+async function downloadTelegramFile(botToken, fileId) {
+  const metaResp = await fetch(`https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`);
+  if (!metaResp.ok) throw new Error('Falha ao obter metadados do arquivo no Telegram.');
+  const meta = await metaResp.json();
+  const filePath = meta?.result?.file_path;
+  const fileSize = Number(meta?.result?.file_size || 0);
+  if (!filePath) throw new Error('Arquivo não encontrado no Telegram.');
+  if (fileSize > 8 * 1024 * 1024) throw new Error('Arquivo muito grande (limite: 8 MB).');
+
+  const fileResp = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+  if (!fileResp.ok) throw new Error('Falha ao baixar arquivo do Telegram.');
+  const arrayBuf = await fileResp.arrayBuffer();
+  return Buffer.from(arrayBuf).toString('base64');
+}
+
 async function loadRecentHistory(chatId) {
   try {
     const rows = await sql`
@@ -96,7 +124,6 @@ export async function handleTelegramWebhook(req, res) {
     return res.status(503).json({ error: 'Integração Telegram não configurada no servidor.' });
   }
 
-  // 1. Valida secret token oficial do Telegram (evita chamadas falsas)
   const receivedSecret = String(req.headers['x-telegram-bot-api-secret-token'] || '');
   if (!safeEqual(receivedSecret, webhookSecret)) {
     return res.status(403).json({ error: 'Secret token inválido.' });
@@ -110,12 +137,8 @@ export async function handleTelegramWebhook(req, res) {
     }
 
     const chatId = String(msg.chat.id);
-    const text = String(msg.text || '').trim();
-    if (!text) {
-      return res.status(200).json({ ok: true });
-    }
+    const text = String(msg.text || msg.caption || '').trim();
 
-    // 2. Whitelist rigorosa de Chat IDs autorizados
     const allowedIds = new Set(
       allowedIdsRaw
         .split(',')
@@ -145,19 +168,69 @@ export async function handleTelegramWebhook(req, res) {
         botToken,
         chatId,
         [
-          'Olá! Sou o Agente CN Financeiro conectado ao seu banco em tempo real (com memória de conversa).',
+          'Olá! Sou o **Agente CN Financeiro** conectado em tempo real ao seu banco.',
           '',
-          'Exemplos do que você pode pedir:',
-          '• "Qual o valor da folha em dezembro de 2026?"',
-          '• "Agora manda isso em PDF"',
-          '• "Quais foram os pagamentos da Hapvida esse ano?"',
-          '• "O que vence nos próximos 7 dias?"',
-          '• "/limpar" para zerar o histórico da conversa',
+          'O que você pode fazer da rua:',
+          '• **Texto ou Áudio de voz:** pergunte saldos, boletos, folha, fornecedores ou DRE',
+          '• **Foto ou PDF de boleto:** encaminhe aqui que eu leio e lanço após seu OK',
+          '• **Baixa e Lançamentos:** "Dá baixa na Energisa hoje no Sicredi CN"',
+          '• **Relatório PDF:** "Faz relatório em PDF da folha do CN em dezembro"',
+          '• **Anomalias:** "Tem algum gasto fora do padrão ou boleto duplicado?"',
+          '• **/limpar** para zerar a memória da conversa',
         ].join('\n')
       );
       return res.status(200).json({ ok: true });
     }
 
+    // Detecta mídia (Áudio de voz, Foto ou PDF de boleto)
+    let media = null;
+    let userLogLabel = text;
+
+    if (msg.voice?.file_id || msg.audio?.file_id) {
+      const f = msg.voice || msg.audio;
+      await sendChatAction(botToken, chatId, 'typing');
+      const dataBase64 = await downloadTelegramFile(botToken, f.file_id);
+      media = {
+        kind: 'audio',
+        mimeType: f.mime_type || 'audio/ogg',
+        dataBase64,
+        fileName: f.file_name || 'audio.ogg',
+      };
+      userLogLabel = text || '[Áudio de voz enviado]';
+    } else if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+      const bestPhoto = msg.photo[msg.photo.length - 1];
+      await sendChatAction(botToken, chatId, 'typing');
+      const dataBase64 = await downloadTelegramFile(botToken, bestPhoto.file_id);
+      media = {
+        kind: 'boleto',
+        mimeType: 'image/jpeg',
+        dataBase64,
+        fileName: 'foto-boleto.jpg',
+      };
+      userLogLabel = text ? `[Foto de boleto] ${text}` : '[Foto de boleto enviada]';
+    } else if (msg.document?.file_id) {
+      const mime = String(msg.document.mime_type || '');
+      const isSupportedDoc = mime === 'application/pdf' || mime.startsWith('image/');
+      if (!isSupportedDoc) {
+        await sendTelegramMessage(botToken, chatId, 'No momento consigo ler **PDFs**, **fotos** e **áudios**. Encaminhe o boleto em PDF ou imagem!');
+        return res.status(200).json({ ok: true });
+      }
+      await sendChatAction(botToken, chatId, 'typing');
+      const dataBase64 = await downloadTelegramFile(botToken, msg.document.file_id);
+      media = {
+        kind: 'boleto',
+        mimeType: mime,
+        dataBase64,
+        fileName: msg.document.file_name || 'documento.pdf',
+      };
+      userLogLabel = text ? `[PDF/Doc: ${media.fileName}] ${text}` : `[PDF/Doc enviado: ${media.fileName}]`;
+    }
+
+    if (!text && !media) {
+      return res.status(200).json({ ok: true });
+    }
+
+    await sendChatAction(botToken, chatId, 'typing');
     const uid = process.env.APP_UID || 'odair';
     const history = await loadRecentHistory(chatId);
 
@@ -167,9 +240,10 @@ export async function handleTelegramWebhook(req, res) {
       question: text,
       history,
       channel: 'telegram',
+      media,
     });
 
-    await saveMessagePair(chatId, text, result.answer);
+    await saveMessagePair(chatId, userLogLabel, result.answer);
     await sendTelegramMessage(botToken, chatId, result.answer);
     if (result.pdf?.buffer) {
       await sendTelegramDocument(
@@ -183,5 +257,162 @@ export async function handleTelegramWebhook(req, res) {
     return res.status(200).json({ ok: true });
   } catch (e) {
     return handleError(res, e, 'telegram.js handleTelegramWebhook');
+  }
+}
+
+// GET /api?route=telegram-daily-summary (Vercel Cron 08h MS = 12:00 UTC Seg-Sex)
+export async function handleTelegramDailySummary(req, res) {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const botToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const allowedIdsRaw = String(process.env.TELEGRAM_ALLOWED_CHAT_IDS || '').trim();
+  const webhookSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const cronSecret = String(process.env.CRON_SECRET || '').trim();
+
+  // Autorização: Vercel Cron (Authorization: Bearer CRON_SECRET) ou ?secret=TELEGRAM_WEBHOOK_SECRET
+  const authHeader = String(req.headers.authorization || '');
+  const querySecret = String(req.query.secret || '');
+  const isVercelCron = Boolean(req.headers['x-vercel-cron']);
+  const validCronAuth = cronSecret && safeEqual(authHeader, `Bearer ${cronSecret}`);
+  const validQuerySecret = webhookSecret && safeEqual(querySecret, webhookSecret);
+
+  if (!validCronAuth && !validQuerySecret && !(isVercelCron && !cronSecret)) {
+    return res.status(403).json({ error: 'Não autorizado para disparar resumo diário.' });
+  }
+
+  if (!botToken || !allowedIdsRaw) {
+    return res.status(503).json({ error: 'TELEGRAM_BOT_TOKEN ou TELEGRAM_ALLOWED_CHAT_IDS ausentes.' });
+  }
+
+  try {
+    const uid = process.env.APP_UID || 'odair';
+    const localNow = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const todayIso = localNow.toISOString().slice(0, 10);
+    const yesterdayDate = new Date(localNow.getTime() - 86_400_000);
+    const yesterdayIso = yesterdayDate.toISOString().slice(0, 10);
+    const next7Date = new Date(localNow.getTime() + 7 * 86_400_000);
+    const next7Iso = next7Date.toISOString().slice(0, 10);
+    const todayBr = `${todayIso.slice(8, 10)}/${todayIso.slice(5, 7)}/${todayIso.slice(0, 4)}`;
+
+    const [dueToday, overdueYesterday, overdueTotal, next7Total, banksRows, dupRows] = await Promise.all([
+      sql`
+        SELECT fornecedor, empresa, valor::numeric AS valor, tipo
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo != 'TRANSFERENCIA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento = ${todayIso}
+        ORDER BY valor DESC
+        LIMIT 10
+      `,
+      sql`
+        SELECT COUNT(*)::int AS qtd, COALESCE(SUM(valor), 0)::numeric AS total
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento = ${yesterdayIso}
+      `,
+      sql`
+        SELECT COUNT(*)::int AS qtd, COALESCE(SUM(valor), 0)::numeric AS total
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento < ${todayIso}
+      `,
+      sql`
+        SELECT COALESCE(SUM(valor), 0)::numeric AS total, COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL
+          AND tipo = 'DESPESA' AND status != 'PAGO' AND pagamento IS NULL
+          AND vencimento >= ${todayIso} AND vencimento <= ${next7Iso}
+      `,
+      sql`
+        SELECT
+          b.nome,
+          (COALESCE(b.saldo, 0) + COALESCE((
+            SELECT SUM(
+              CASE
+                WHEN t.valor = 'NaN'::numeric THEN 0
+                WHEN t.tipo = 'RECEITA' THEN (t.valor + COALESCE(t.juros, 0))
+                WHEN t.tipo = 'DESPESA' THEN -(t.valor + COALESCE(t.juros, 0))
+                WHEN t.tipo = 'TRANSFERENCIA' THEN t.valor
+                ELSE -(t.valor + COALESCE(t.juros, 0))
+              END
+            )
+            FROM transactions t
+            WHERE t.uid = b.uid AND t.deleted_at IS NULL AND t.status = 'PAGO'
+              AND regexp_replace(upper(coalesce(t.banco, '')), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(coalesce(b.nome, '')), '[^A-Z0-9]', '', 'g')
+          ), 0))::numeric AS saldo_atual
+        FROM banks b
+        WHERE b.uid = ${uid} AND b.ativo = true
+        ORDER BY b.nome ASC
+      `,
+      sql`
+        SELECT COUNT(*)::int AS qtd
+        FROM transactions a
+        JOIN transactions b
+          ON a.id < b.id
+          AND UPPER(TRIM(a.fornecedor)) = UPPER(TRIM(b.fornecedor))
+          AND ABS(a.valor - b.valor) < 0.01
+          AND ABS(a.vencimento - b.vencimento) <= 5
+        WHERE (a.uid = ${uid} OR a.uid IS NULL)
+          AND a.deleted_at IS NULL AND b.deleted_at IS NULL
+          AND a.status != 'PAGO' AND b.status != 'PAGO'
+          AND a.pagamento IS NULL AND b.pagamento IS NULL
+          AND a.tipo != 'TRANSFERENCIA'
+      `,
+    ]);
+
+    const dueTodayTotal = dueToday.reduce((acc, r) => acc + Number(r.valor || 0), 0);
+    const lines = [
+      `☀️ **Bom dia! Resumo Financeiro — ${todayBr}**`,
+      '',
+      `📅 **Vencendo HOJE (${dueToday.length}):** ${fmtBRL(dueTodayTotal)}`,
+    ];
+
+    if (dueToday.length > 0) {
+      for (const r of dueToday.slice(0, 6)) {
+        lines.push(`• ${r.fornecedor} (${r.empresa || 'CN'}): ${fmtBRL(r.valor)}`);
+      }
+      if (dueToday.length > 6) lines.push(`• ... e mais ${dueToday.length - 6} título(s)`);
+    } else {
+      lines.push('• Nenhum boleto vencendo hoje ✅');
+    }
+
+    const yQtd = Number(overdueYesterday[0]?.qtd || 0);
+    const yTot = Number(overdueYesterday[0]?.total || 0);
+    if (yQtd > 0) {
+      lines.push('', `⚠️ **Venceram ONTEM sem baixa:** ${yQtd} título(s) (${fmtBRL(yTot)})`);
+    }
+
+    lines.push(
+      '',
+      `📆 **Próximos 7 dias a pagar:** ${fmtBRL(next7Total[0]?.total)} (${next7Total[0]?.qtd || 0} lançamentos)`,
+      `🔴 **Total vencido acumulado:** ${fmtBRL(overdueTotal[0]?.total)} (${overdueTotal[0]?.qtd || 0} lançamentos)`
+    );
+
+    if (banksRows.length > 0) {
+      lines.push('', '🏦 **Saldos Atuais dos Bancos:**');
+      for (const b of banksRows) {
+        const val = Number(b.saldo_atual || 0);
+        lines.push(`• ${b.nome}: ${fmtBRL(val)}${val < 0 ? ' ⚠️' : ''}`);
+      }
+    }
+
+    const dupCount = Number(dupRows[0]?.qtd || 0);
+    if (dupCount > 0) {
+      lines.push('', `🚨 **Alerta:** ${dupCount} possível(is) boleto(s) duplicado(s) em aberto. Mande "detectar anomalias" para ver!`);
+    }
+
+    const message = lines.join('\n');
+    const chatIds = allowedIdsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const cid of chatIds) {
+      await sendTelegramMessage(botToken, cid, message);
+    }
+
+    return res.json({ ok: true, sentTo: chatIds.length, date: todayIso });
+  } catch (e) {
+    return handleError(res, e, 'telegram.js handleTelegramDailySummary');
   }
 }

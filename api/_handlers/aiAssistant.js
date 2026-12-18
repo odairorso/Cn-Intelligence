@@ -601,6 +601,30 @@ const READ_TOOL_DECLARATIONS = [
       required: ['titulo'],
     },
   },
+  {
+    name: 'comparar_periodos_dre',
+    description: 'Calcula DRE Gerencial (Receitas, Despesas, Resultado Líquido, Margem %, quebra por Conta Contábil e por Empresa) de um mês ou compara dois meses (ex: por que gastamos mais em novembro do que em outubro, ou qual unidade deu mais resultado).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        mes_a: { type: Type.STRING, description: 'Mês principal no formato YYYY-MM (ex: 2026-12) ou ano inteiro YYYY (ex: 2026).' },
+        mes_b: { type: Type.STRING, description: 'Mês opcional para comparação no formato YYYY-MM (ex: 2026-11).' },
+        empresa: { type: Type.STRING, description: 'Opcional: filtrar por empresa específica (CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí).' },
+        regime: { type: Type.STRING, description: '"competencia" (padrão, por vencimento) ou "caixa" (apenas pagos por data de pagamento).' },
+      },
+      required: ['mes_a'],
+    },
+  },
+  {
+    name: 'detectar_anomalias',
+    description: 'Audita automaticamente gastos fora do padrão (contas ou fornecedores >= 30% acima da média dos últimos 3 meses) e detecta possíveis boletos duplicados em aberto.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        mes: { type: Type.STRING, description: 'Mês alvo no formato YYYY-MM (opcional; padrão mês atual).' },
+      },
+    },
+  },
 ];
 
 const WRITE_TOOL_DECLARATIONS = [
@@ -701,6 +725,196 @@ async function executeAgentTool(call, uid, role, artifacts) {
       arquivo: pdf.filename,
       resumo: data.resumo,
       por_empresa: data.por_empresa,
+    };
+  }
+
+  if (name === 'comparar_periodos_dre') {
+    const regime = String(args.regime || 'competencia').toLowerCase() === 'caixa' ? 'caixa' : 'competencia';
+    const empresa = String(args.empresa || '').trim();
+
+    const calcPeriod = async (periodStr) => {
+      const p = String(periodStr || '').trim();
+      let start = null;
+      let end = null;
+      if (/^\d{4}-\d{2}$/.test(p)) {
+        const [y, m] = p.split('-').map(Number);
+        start = `${p}-01`;
+        const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        end = `${p}-${String(lastDay).padStart(2, '0')}`;
+      } else if (/^\d{4}$/.test(p)) {
+        start = `${p}-01-01`;
+        end = `${p}-12-31`;
+      } else {
+        return null;
+      }
+
+      let whereSql = isAdmin
+        ? sql`(t.uid = ${uid} OR t.uid IS NULL) AND t.deleted_at IS NULL AND t.tipo != 'TRANSFERENCIA'`
+        : sql`t.uid = ${uid} AND t.deleted_at IS NULL AND t.tipo != 'TRANSFERENCIA'`;
+
+      if (regime === 'caixa') {
+        whereSql = sql`${whereSql} AND (t.status = 'PAGO' OR t.pagamento IS NOT NULL) AND COALESCE(t.pagamento, t.vencimento) >= ${start} AND COALESCE(t.pagamento, t.vencimento) <= ${end}`;
+      } else {
+        whereSql = sql`${whereSql} AND t.vencimento >= ${start} AND t.vencimento <= ${end}`;
+      }
+
+      if (empresa && empresa.toUpperCase() !== 'TODOS' && empresa.toUpperCase() !== 'TODAS') {
+        if (empresa.length <= 4) {
+          whereSql = sql`${whereSql} AND UPPER(TRIM(COALESCE(t.empresa, ''))) = UPPER(${empresa})`;
+        } else {
+          const empLike = `%${empresa}%`;
+          whereSql = sql`${whereSql} AND immutable_unaccent(COALESCE(t.empresa, '')) ILIKE immutable_unaccent(${empLike})`;
+        }
+      }
+
+      const [tot, byConta, byEmp] = await Promise.all([
+        safeQuery(sql`
+          SELECT
+            COALESCE(SUM(CASE WHEN t.tipo = 'RECEITA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS receitas,
+            COALESCE(SUM(CASE WHEN t.tipo = 'DESPESA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS despesas,
+            COUNT(*)::int AS qtd
+          FROM transactions t
+          WHERE ${whereSql}
+        `, [{}]),
+        safeQuery(sql`
+          SELECT COALESCE(c.codigo, '—') AS codigo, COALESCE(c.nome, 'Sem Conta') AS conta, t.tipo,
+            SUM(t.valor + COALESCE(t.juros, 0))::numeric AS total
+          FROM transactions t
+          LEFT JOIN contas_contabeis c ON c.id = t.conta_contabil_id
+          WHERE ${whereSql}
+          GROUP BY 1, 2, 3
+          ORDER BY total DESC
+          LIMIT 15
+        `, []),
+        safeQuery(sql`
+          SELECT UPPER(TRIM(COALESCE(NULLIF(t.empresa, ''), 'GERAL'))) AS empresa,
+            COALESCE(SUM(CASE WHEN t.tipo = 'RECEITA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS receitas,
+            COALESCE(SUM(CASE WHEN t.tipo = 'DESPESA' THEN t.valor + COALESCE(t.juros, 0) ELSE 0 END), 0)::numeric AS despesas
+          FROM transactions t
+          WHERE ${whereSql}
+          GROUP BY 1
+          ORDER BY despesas DESC
+        `, []),
+      ]);
+
+      const rec = Number(tot[0]?.receitas || 0);
+      const desp = Number(tot[0]?.despesas || 0);
+      const resLiq = Math.round((rec - desp) * 100) / 100;
+      const margem = rec > 0 ? Math.round((resLiq / rec) * 1000) / 10 : 0;
+
+      return {
+        periodo: p,
+        receitas: rec,
+        despesas: desp,
+        resultado_liquido: resLiq,
+        margem_pct: margem,
+        qtd: Number(tot[0]?.qtd || 0),
+        top_contas: byConta.map((r) => ({ codigo: r.codigo, conta: r.conta, tipo: r.tipo, total: Number(r.total || 0) })),
+        por_empresa: byEmp.map((r) => ({
+          empresa: r.empresa,
+          receitas: Number(r.receitas || 0),
+          despesas: Number(r.despesas || 0),
+          resultado: Math.round((Number(r.receitas || 0) - Number(r.despesas || 0)) * 100) / 100,
+        })),
+      };
+    };
+
+    const a = await calcPeriod(args.mes_a);
+    const b = args.mes_b ? await calcPeriod(args.mes_b) : null;
+    if (!a) return { ok: false, error: 'Informe mes_a no formato YYYY-MM ou YYYY.' };
+
+    let variacao = null;
+    if (b) {
+      variacao = {
+        diff_receitas: Math.round((a.receitas - b.receitas) * 100) / 100,
+        diff_despesas: Math.round((a.despesas - b.despesas) * 100) / 100,
+        diff_resultado: Math.round((a.resultado_liquido - b.resultado_liquido) * 100) / 100,
+      };
+    }
+    return { ok: true, regime, empresa: empresa || 'TODAS', periodo_a: a, periodo_b: b, variacao };
+  }
+
+  if (name === 'detectar_anomalias') {
+    const localNow = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const targetMonth = /^\d{4}-\d{2}$/.test(String(args.mes || ''))
+      ? String(args.mes)
+      : `${localNow.getUTCFullYear()}-${String(localNow.getUTCMonth() + 1).padStart(2, '0')}`;
+    const [y, m] = targetMonth.split('-').map(Number);
+    const monthStart = `${targetMonth}-01`;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const monthEnd = `${targetMonth}-${String(lastDay).padStart(2, '0')}`;
+    const prev3StartDate = new Date(Date.UTC(y, m - 4, 1));
+    const prev3Start = prev3StartDate.toISOString().slice(0, 10);
+
+    const scope = isAdmin
+      ? sql`(t.uid = ${uid} OR t.uid IS NULL) AND t.deleted_at IS NULL`
+      : sql`t.uid = ${uid} AND t.deleted_at IS NULL`;
+
+    const [anomaliasContas, duplicidades] = await Promise.all([
+      safeQuery(sql`
+        WITH atual AS (
+          SELECT t.conta_contabil_id, SUM(t.valor + COALESCE(t.juros, 0))::numeric AS total_atual
+          FROM transactions t
+          WHERE ${scope} AND t.tipo = 'DESPESA' AND t.vencimento >= ${monthStart} AND t.vencimento <= ${monthEnd}
+          GROUP BY t.conta_contabil_id
+        ),
+        hist AS (
+          SELECT t.conta_contabil_id, (SUM(t.valor + COALESCE(t.juros, 0)) / 3.0)::numeric AS media_3m
+          FROM transactions t
+          WHERE ${scope} AND t.tipo = 'DESPESA' AND t.vencimento >= ${prev3Start} AND t.vencimento < ${monthStart}
+          GROUP BY t.conta_contabil_id
+        )
+        SELECT c.codigo, c.nome,
+          ROUND(a.total_atual, 2) AS total_atual,
+          ROUND(COALESCE(h.media_3m, 0), 2) AS media_3m,
+          ROUND(((a.total_atual - h.media_3m) / NULLIF(h.media_3m, 0)) * 100, 1) AS variacao_pct
+        FROM atual a
+        JOIN hist h ON h.conta_contabil_id = a.conta_contabil_id
+        JOIN contas_contabeis c ON c.id = a.conta_contabil_id
+        WHERE h.media_3m >= 500
+          AND (a.total_atual - h.media_3m) >= 500
+          AND ((a.total_atual - h.media_3m) / h.media_3m) >= 0.30
+        ORDER BY (a.total_atual - h.media_3m) DESC
+        LIMIT 8
+      `, []),
+      safeQuery(sql`
+        SELECT
+          a.fornecedor, a.empresa, a.valor::numeric AS valor,
+          TO_CHAR(a.vencimento, 'DD/MM/YYYY') AS venc_1,
+          TO_CHAR(b.vencimento, 'DD/MM/YYYY') AS venc_2
+        FROM transactions a
+        JOIN transactions b
+          ON a.id < b.id
+          AND UPPER(TRIM(a.fornecedor)) = UPPER(TRIM(b.fornecedor))
+          AND ABS(a.valor - b.valor) < 0.01
+          AND ABS(a.vencimento - b.vencimento) <= 5
+        WHERE ${isAdmin ? sql`(a.uid = ${uid} OR a.uid IS NULL)` : sql`a.uid = ${uid}`}
+          AND a.deleted_at IS NULL AND b.deleted_at IS NULL
+          AND a.status != 'PAGO' AND b.status != 'PAGO'
+          AND a.pagamento IS NULL AND b.pagamento IS NULL
+          AND a.tipo != 'TRANSFERENCIA' AND b.tipo != 'TRANSFERENCIA'
+        ORDER BY a.valor DESC
+        LIMIT 10
+      `, []),
+    ]);
+
+    return {
+      ok: true,
+      mes_analisado: targetMonth,
+      gastos_acima_da_media: anomaliasContas.map((r) => ({
+        codigo: r.codigo,
+        conta: r.nome,
+        total_atual: Number(r.total_atual || 0),
+        media_3m: Number(r.media_3m || 0),
+        variacao_pct: Number(r.variacao_pct || 0),
+      })),
+      possiveis_duplicidades_em_aberto: duplicidades.map((d) => ({
+        fornecedor: d.fornecedor,
+        empresa: d.empresa,
+        valor: Number(d.valor || 0),
+        vencimento_1: d.venc_1,
+        vencimento_2: d.venc_2,
+      })),
     };
   }
 
@@ -861,11 +1075,12 @@ function buildFallbackAnswer(snapshot, reason) {
 
 /**
  * Núcleo reutilizável do Agente Financeiro CN (usado pelo Chat Web e pelo Telegram Bot).
+ * Suporta texto puro e mídia multimodal (áudio de voz ou foto/PDF de boleto).
  */
-export async function askCnFinancialAgent({ uid, role = 'user', question, history = [], channel = 'web' }) {
+export async function askCnFinancialAgent({ uid, role = 'user', question = '', history = [], channel = 'web', media = null }) {
   const isAdmin = role === 'admin';
   const cleanQuestion = String(question || '').trim().slice(0, 1000);
-  if (!cleanQuestion) {
+  if (!cleanQuestion && !media) {
     return { answer: 'Digite uma pergunta para o assistente.', model: 'validation', snapshotMeta: {} };
   }
 
@@ -904,15 +1119,24 @@ export async function askCnFinancialAgent({ uid, role = 'user', question, histor
     '5. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '6. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
     '7. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Para dar baixa em um boleto existente: primeiro chame `buscar_lancamentos` (com `status: "NAO_PAGO"`) para achar o `id` exato; se achar exatamente 1 título correspondente e o usuário já informou banco e data, execute `baixar_lancamento`; se faltar banco/data ou houver mais de 1 título parecido, liste as opções e peça confirmação antes de baixar!',
+    '8. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
+    '9. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
   ].join('\n');
+
+  const mediaInstruction = media?.kind === 'audio'
+    ? 'O usuário enviou um ÁUDIO DE VOZ anexo. Transcreva mentalmente, entenda o pedido e responda (ou execute as ferramentas necessárias) diretamente.'
+    : media?.kind === 'boleto'
+      ? `O usuário enviou um arquivo (${media.fileName || media.mimeType}) de boleto/nota/comprovante. Extraia os dados financeiros reais do documento.${cleanQuestion ? ` Legenda do usuário: ${cleanQuestion}` : ''}`
+      : '';
 
   const prompt = [
     '<database_snapshot>',
     JSON.stringify(snapshot),
     '</database_snapshot>',
     historyText ? `\n<recent_history>\n${historyText}\n</recent_history>` : '',
-    `\n<user_question>\n${cleanQuestion}\n</user_question>`,
-  ].join('\n');
+    mediaInstruction ? `\n<media_context>\n${mediaInstruction}\n</media_context>` : '',
+    cleanQuestion ? `\n<user_question>\n${cleanQuestion}\n</user_question>` : '',
+  ].filter(Boolean).join('\n');
 
   const allowedDecls = [
     ...READ_TOOL_DECLARATIONS,
@@ -954,9 +1178,16 @@ export async function askCnFinancialAgent({ uid, role = 'user', question, histor
 
       // Loop Planeja -> Age -> Corrige (até 2 rodadas de ferramentas)
       for (let step = 0; step < 2; step++) {
+        const contentsPayload = (step === 0 && media?.dataBase64)
+          ? [
+              { text: currentPrompt },
+              { inlineData: { mimeType: media.mimeType, data: media.dataBase64 } },
+            ]
+          : currentPrompt;
+
         const resp = await ai.models.generateContent({
           model: modelName,
-          contents: currentPrompt,
+          contents: contentsPayload,
           config: baseConfig,
         });
 

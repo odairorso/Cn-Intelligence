@@ -321,7 +321,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary']);
   if (!publicRoutes.has(route)) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -346,8 +346,8 @@ export default async function handler(req, res) {
       // vazado crie/altere lançamentos de qualquer outro usuário.
       req.authUid = process.env.APP_UID || 'odair';
       req.authRole = 'admin';
-    } else if (route === 'telegram-webhook') {
-      // Autenticada por TELEGRAM_WEBHOOK_SECRET + TELEGRAM_ALLOWED_CHAT_IDS no handler.
+    } else if (route === 'telegram-webhook' || route === 'telegram-daily-summary') {
+      // Autenticada por TELEGRAM_WEBHOOK_SECRET / CRON_SECRET + TELEGRAM_ALLOWED_CHAT_IDS no handler.
       req.authUid = process.env.APP_UID || 'odair';
       req.authRole = 'admin';
     }
@@ -396,6 +396,7 @@ export default async function handler(req, res) {
         case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
         case 'ai-assistant': { const m = await import('./_handlers/aiAssistant.js'); return m.handleAiAssistant(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
+        case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
         case 'save-boleto-pattern': { const m = await import('./_handlers/boleto.js'); return m.handleSaveBoletoPattern(req, res); }
         case 'boleto-patterns': { const m = await import('./_handlers/boleto.js'); return id ? m.handleDeleteBoletoPattern(req, res) : m.handleBoletoPatterns(req, res); }

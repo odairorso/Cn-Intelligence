@@ -54,5 +54,11 @@
     "api/index.js": {
       "maxDuration": 60
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api?route=telegram-daily-summary",
+      "schedule": "0 12 * * 1-5"
+    }
+  ]
 }
