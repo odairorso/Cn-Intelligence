@@ -1577,8 +1577,12 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
 function buildFallbackAnswer(snapshot, reason, mediaKind = '') {
   if (mediaKind) {
     const tipo = mediaKind === 'audio' ? 'áudio' : 'arquivo (PDF/foto)';
+    const quotaHit = /429|quota|RESOURCE_EXHAUSTED/i.test(String(reason || ''));
+    const motivo = quotaHit
+      ? 'o limite de uso da IA foi atingido agora'
+      : 'o serviço de leitura multimodal está temporariamente instável';
     return [
-      `⚠️ Não consegui ler este ${tipo} agora porque o serviço de leitura multimodal está temporariamente instável.`,
+      `⚠️ Não consegui ler este ${tipo} agora porque ${motivo}.`,
       '',
       'Tente reenviar em alguns segundos ou, se for boleto, cole a **linha digitável** ou os dados em texto que eu processo na hora.',
       '',
@@ -1962,8 +1966,8 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     ? [...new Set([
         process.env.GEMINI_MODEL,
         'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-flash-latest',
+        'gemini-flash-lite-latest',
+        'gemini-3.1-flash-lite',
       ].filter(Boolean))]
     : [];
 
