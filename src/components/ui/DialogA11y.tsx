@@ -18,6 +18,8 @@ interface DialogA11yProps {
  */
 export function DialogA11y({ onClose }: DialogA11yProps) {
   const markerRef = useRef<HTMLSpanElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const root = markerRef.current?.closest('[role="dialog"][aria-modal="true"]') ?? null;
@@ -48,7 +50,7 @@ export function DialogA11y({ onClose }: DialogA11yProps) {
       if (!isTop()) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -71,7 +73,7 @@ export function DialogA11y({ onClose }: DialogA11yProps) {
       document.removeEventListener('keydown', onKeyDown);
       if (prev && prev.isConnected) prev.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return <span ref={markerRef} hidden />;
 }
