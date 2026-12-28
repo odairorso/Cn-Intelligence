@@ -287,6 +287,11 @@ export async function handleMuseCriarLancamento(req, res) {
 
     // 3. Duplicidade: fornecedor + valor + vencimento + (descrição ou nº do boleto).
     //    Inclui a descrição/nº do boleto para endereços diferentes não se bloquearem.
+    //    Monta a condição de identidade em JS (evita "IS NULL" sobre parâmetro,
+    //    que o Postgres não consegue tipar → erro 42P18).
+    const identidadeCond = d.numeroBoleto
+      ? sql`numero_boleto = ${d.numeroBoleto}`
+      : sql`lower(immutable_unaccent(coalesce(descricao, ''))) = lower(immutable_unaccent(${d.descricao}))`;
     const dupe = await sql`
       SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor,
              status, numero_boleto, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
@@ -295,11 +300,7 @@ export async function handleMuseCriarLancamento(req, res) {
         AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor}))
         AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2)
         AND vencimento = ${d.vencimento}
-        AND (
-          (${d.numeroBoleto} IS NOT NULL AND numero_boleto = ${d.numeroBoleto})
-          OR
-          (${d.numeroBoleto} IS NULL AND lower(immutable_unaccent(coalesce(descricao, ''))) = lower(immutable_unaccent(${d.descricao})))
-        )
+        AND ${identidadeCond}
       LIMIT 1
     `;
     if (dupe.length > 0) {
