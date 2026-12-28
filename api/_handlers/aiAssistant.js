@@ -753,13 +753,14 @@ const READ_TOOL_DECLARATIONS = [
 const WRITE_TOOL_DECLARATIONS = [
   {
     name: 'baixar_lancamento',
-    description: 'Registra o pagamento ou recebimento (baixa) de um boleto/lançamento em aberto (PENDENTE ou VENCIDO), marcando como PAGO com banco e data de pagamento. Pode receber o UUID `id` OU `fornecedor` + `valor` (útil quando o usuário confirma em uma segunda mensagem)!',
+    description: 'Registra o pagamento ou recebimento (baixa) de um boleto/lançamento em aberto (PENDENTE ou VENCIDO), marcando como PAGO com banco e data de pagamento. Localiza o lançamento por `id` OU por `fornecedor` + `valor` + `vencimento` (use os três para não pegar o lançamento errado quando há vários do mesmo fornecedor).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e/ou valor).' },
         fornecedor: { type: Type.STRING, description: 'Nome do fornecedor do lançamento a baixar (ex: ANDERSON DA CRUZ DE MATOS).' },
         valor: { type: Type.NUMBER, description: 'Valor exato em reais do lançamento a baixar (ex: 600).' },
+        vencimento: { type: Type.STRING, description: 'Vencimento do lançamento a baixar, YYYY-MM-DD (ex: 2027-01-15). Use para desempatar quando há vários do mesmo fornecedor.' },
         banco: { type: Type.STRING, description: 'Nome do banco onde foi pago/recebido (use um nome de bancosAtivos, ex: Sicredi CN, BB UNOPAR).' },
         data_pagamento: { type: Type.STRING, description: 'Data do pagamento/recebimento no formato YYYY-MM-DD (ex: 2026-12-16).' },
         juros: { type: Type.NUMBER, description: 'Juros (positivo) ou desconto (negativo) opcional. Padrão 0.' },
@@ -769,7 +770,7 @@ const WRITE_TOOL_DECLARATIONS = [
   },
   {
     name: 'criar_lancamento',
-    description: 'Cria um novo lançamento de RECEITA (recebimento) ou DESPESA (pagamento/conta) no sistema. Use quando o usuário pedir para lançar um novo recebimento ou pagamento.',
+    description: 'Cria um novo lançamento de RECEITA (recebimento) ou DESPESA (pagamento/conta) no sistema. Use quando o usuário pedir para lançar um novo recebimento ou pagamento. A EMPRESA É OBRIGATÓRIA: se o usuário não disser a empresa, pergunte antes de lançar.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -777,15 +778,16 @@ const WRITE_TOOL_DECLARATIONS = [
         fornecedor: { type: Type.STRING, description: 'Nome do fornecedor ou pagador' },
         descricao: { type: Type.STRING, description: 'Descrição do lançamento' },
         valor: { type: Type.NUMBER, description: 'Valor em reais (número positivo)' },
-        empresa: { type: Type.STRING, description: 'Empresa (ex: CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí)' },
+        empresa: { type: Type.STRING, description: 'Empresa/unidade do lançamento (use o nome exato de empresasExistentes, ex: CN, CEI, FACEMS, UNOPAR). OBRIGATÓRIA.' },
         vencimento: { type: Type.STRING, description: 'Data de vencimento YYYY-MM-DD' },
         status: { type: Type.STRING, description: 'PAGO ou PENDENTE' },
         banco: { type: Type.STRING, description: 'Nome do banco (obrigatório quando status=PAGO)' },
         data_pagamento: { type: Type.STRING, description: 'Data do pagamento/recebimento YYYY-MM-DD (quando status=PAGO)' },
-        conta_contabil_id: { type: Type.INTEGER, description: 'ID opcional da conta contábil' },
+        conta_contabil: { type: Type.STRING, description: 'Conta contábil por código (ex: "3.2" para Aluguel) ou nome (ex: "Aluguel"). Opcional.' },
+        conta_contabil_id: { type: Type.INTEGER, description: 'ID numérico da conta contábil (opcional; prefira `conta_contabil` por código/nome).' },
         numero_boleto: { type: Type.STRING, description: 'Número do documento / título / boleto (ex: 0004n702qt). Sempre preencha quando vier no PDF/foto do boleto.' },
       },
-      required: ['tipo', 'fornecedor', 'descricao', 'valor', 'vencimento'],
+      required: ['tipo', 'fornecedor', 'descricao', 'valor', 'vencimento', 'empresa'],
     },
   },
   {
@@ -824,9 +826,9 @@ const WRITE_TOOL_DECLARATIONS = [
         valor: { type: Type.NUMBER, description: 'Valor mensal em reais (número positivo)' },
         dia_vencimento: { type: Type.INTEGER, description: 'Dia do vencimento (1 a 31)' },
         tipo: { type: Type.STRING, description: 'DESPESA ou RECEITA' },
-        empresa: { type: Type.STRING, description: 'Empresa (padrão CN)' },
+        empresa: { type: Type.STRING, description: 'Empresa/unidade da recorrência (use o nome exato de empresasExistentes, ex: CN, CEI, FACEMS). OBRIGATÓRIA.' },
       },
-      required: ['fornecedor', 'descricao', 'valor', 'dia_vencimento', 'tipo'],
+      required: ['fornecedor', 'descricao', 'valor', 'dia_vencimento', 'tipo', 'empresa'],
     },
   },
   {
@@ -838,30 +840,110 @@ const WRITE_TOOL_DECLARATIONS = [
         id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e valor).' },
         fornecedor: { type: Type.STRING, description: 'Nome do fornecedor do lançamento pago.' },
         valor: { type: Type.NUMBER, description: 'Valor exato em reais do lançamento pago.' },
+        vencimento: { type: Type.STRING, description: 'Vencimento do lançamento, YYYY-MM-DD. Use para desempatar.' },
       },
     },
   },
   {
     name: 'editar_lancamento',
-    description: 'Edita campos de um lançamento existente (valor, vencimento, descrição, empresa, conta_contabil_id ou numero_boleto). Exige confirmação explícita do usuário.',
+    description: 'Edita campos de um lançamento existente (valor, vencimento, descrição, empresa, conta contábil ou numero_boleto). NÃO exclui nem recria: altera o MESMO registro. Exige confirmação explícita do usuário.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         id: { type: Type.STRING, description: 'UUID exato do lançamento (opcional se informar fornecedor e valor_atual).' },
         fornecedor: { type: Type.STRING, description: 'Nome do fornecedor para localizar o lançamento quando sem UUID.' },
         valor_atual: { type: Type.NUMBER, description: 'Valor atual do lançamento para localizar sem ambiguidade.' },
+        vencimento: { type: Type.STRING, description: 'Vencimento ATUAL do lançamento (YYYY-MM-DD), para localizar o registro certo quando há vários do mesmo fornecedor.' },
         novo_valor: { type: Type.NUMBER, description: 'Novo valor em reais (opcional).' },
         novo_vencimento: { type: Type.STRING, description: 'Nova data de vencimento YYYY-MM-DD (opcional).' },
         nova_descricao: { type: Type.STRING, description: 'Nova descrição (opcional).' },
-        nova_empresa: { type: Type.STRING, description: 'Nova empresa (opcional).' },
+        nova_empresa: { type: Type.STRING, description: 'Nova empresa (opcional) — troca a empresa do MESMO lançamento, sem excluir/recriar.' },
         numero_boleto: { type: Type.STRING, description: 'Número do documento/boleto (opcional).' },
-        conta_contabil_id: { type: Type.INTEGER, description: 'Novo ID de conta contábil (opcional).' },
+        conta_contabil: { type: Type.STRING, description: 'Nova conta contábil por código (ex: "3.2") ou nome (ex: "Aluguel"). Opcional.' },
+        conta_contabil_id: { type: Type.INTEGER, description: 'Novo ID numérico de conta contábil (opcional; prefira `conta_contabil`).' },
       },
     },
   },
 ];
 
-export function hasExplicitUserWriteConfirmation(userMessage, actionType) {
+// ── Ação Pendente (estado de 1 passo entre mensagens do Telegram) ─────────────
+// Guarda o lançamento em andamento (id + contexto) para que uma confirmação ou
+// correção na MENSAGEM SEGUINTE ("sim", "não, é a conta 3.2", "troca pra CN")
+// consiga agir sobre o MESMO registro, sem depender do histórico truncado.
+const pendingActionMemory = new Map(); // fallback em memória (instância única)
+
+const PENDING_TTL_MS = 10 * 60 * 1000; // 10 minutos
+
+async function ensurePendingTable() {
+  try {
+    await sql`CREATE TABLE IF NOT EXISTS telegram_pending_actions (
+      chat_id VARCHAR(64) PRIMARY KEY,
+      payload JSONB NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    )`;
+    await sql`CREATE INDEX IF NOT EXISTS idx_telegram_pending_actions_updated ON telegram_pending_actions (updated_at)`;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function savePendingAction(chatId, payload) {
+  const key = String(chatId || '').trim();
+  if (!key) return;
+  pendingActionMemory.set(key, { ...(payload || {}), _savedAt: Date.now() });
+  try {
+    if (await ensurePendingTable()) {
+      await sql`
+        INSERT INTO telegram_pending_actions (chat_id, payload)
+        VALUES (${key}, ${JSON.stringify(payload)}::jsonb)
+        ON CONFLICT (chat_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+      `;
+    }
+  } catch {
+    /* memória já segurou o estado */
+  }
+}
+
+export async function loadPendingAction(chatId) {
+  const key = String(chatId || '').trim();
+  if (!key) return null;
+  const mem = pendingActionMemory.get(key);
+  if (mem && Date.now() - (mem._savedAt || 0) < PENDING_TTL_MS) return mem;
+  try {
+    if (await ensurePendingTable()) {
+      const rows = await sql`SELECT payload, updated_at FROM telegram_pending_actions WHERE chat_id = ${key}`;
+      if (rows.length > 0) {
+        const payload = rows[0].payload;
+        const age = Date.now() - new Date(rows[0].updated_at).getTime();
+        if (age < PENDING_TTL_MS) {
+          payload._savedAt = Date.now();
+          pendingActionMemory.set(key, payload);
+          return payload;
+        }
+      }
+    }
+  } catch {
+    /* sem tabela/DB: mantém o fallback de memória */
+  }
+  return null;
+}
+
+export async function clearPendingAction(chatId) {
+  const key = String(chatId || '').trim();
+  if (!key) return;
+  pendingActionMemory.delete(key);
+  try {
+    if (await ensurePendingTable()) {
+      await sql`DELETE FROM telegram_pending_actions WHERE chat_id = ${key}`;
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function hasExplicitUserWriteConfirmation(userMessage, actionType, pendingAction = null) {
   const raw = String(userMessage || '').trim();
   if (!raw) return false;
   const norm = raw
@@ -870,15 +952,28 @@ export function hasExplicitUserWriteConfirmation(userMessage, actionType) {
     .toLowerCase()
     .trim();
 
-  // Bloqueia mensagens curtas sem sentido, pontuações, negações ou cobranças de resposta
+  // Bloqueia mensagens vazias/pontuação e cancelamentos/negações puros
   if (/^[?!.\s]+$/.test(norm)) return false;
-  if (/^(nao|não|cancela|cancelar|espera|deixa|para|cade|ta ai|oi|ola)\b/.test(norm)) return false;
+  if (/^(nao|não|cancela|cancelar|espera|deixa|para|pera|oi|ola|cade a resposta|ta ai)[\s.!?,]*$/.test(norm)) return false;
   if (/\b(nao quero|nao baixa|nao faz|nao cria|nao lanca|cade a resposta|ta ai)\b/.test(norm)) return false;
 
-  // Bloqueia perguntas de consulta ("qual valor pago...", "consegui ver se já está lançado", "quanto paguei")
+  // Pergunta de consulta?
   const looksLikeQuery =
     norm.includes('?') ||
     /^(qual|quais|quanto|quantos|como|onde|quando|cade|consegui ver|consegue ver|ja esta|tem lancado|mostra|lista|confere|verifica)\b/.test(norm);
+
+  // Ação pendente: a resposta do usuário à pergunta do próprio bot vale como confirmação.
+  // Ex: bot pergunta "qual conta?" e o usuário responde "Aluguel", "3.2", "não, é a 3.2" ou "sim".
+  if (pendingAction) {
+    const paAction = String(pendingAction.action || '');
+    const sameAction = !paAction || paAction === actionType;
+    if (sameAction) {
+      const isQuery = /\b(qual|quais|quanto|quantos|como|onde|quando|cade|mostra|lista|verifica|confere)\b/.test(norm);
+      const shortReply = norm.length <= 60 && !isQuery;
+      const hasReplyVerb = /\b(sim|pode|confirma|ok|beleza|correto|isso|isso mesmo|isso ai|manda|faz|lanca|lanca|troca|muda|altera|edita|corrige|baixa|paga|coloca|conta|empresa|facems|cei|unopar|cn|3\.?\d|4\.?\d)\b/.test(norm);
+      if ((shortReply || hasReplyVerb) && !isQuery) return true;
+    }
+  }
 
   if (actionType === 'baixa') {
     const hasConfirmVerb = /\b(sim|pode|confirma|confirmado|confirmo|baixa|baixar|dar baixa|paguei|quita|quitar|efetua|registra|registrar|ok|beleza|manda ver|faz a baixa|conta\s+\w+|sicredi|bradesco|bb\s|itau|caixa)\b/.test(norm);
@@ -893,21 +988,136 @@ export function hasExplicitUserWriteConfirmation(userMessage, actionType) {
   }
 
   if (actionType === 'editar') {
-    const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok|e da\s+\w+|e do\s+\w+|empresa)\b/.test(norm);
+    const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok|e da\s+\w+|e do\s+\w+|empresa|conta|vencimento|valor|descricao)\b/.test(norm);
     if (looksLikeQuery && !/\b(pode editar|altera|muda|corrige|coloca|troca|sim)\b/.test(norm)) return false;
     return hasEditVerb;
   }
 
-  // criar_lancamento
+  // criar_lancamento / criar_recorrencia
   const hasCreateVerb = /\b(sim|pode|confirma|confirmado|confirmo|lanca|lancar|cria|criar|cadastra|cadastrar|registra|registrar|salva|salvar|ok|beleza|mais esse|mais este|mais um|esse tambem|este tambem)\b/.test(norm);
   if (looksLikeQuery && !/\b(pode lancar|lanca|pode criar|sim)\b/.test(norm)) return false;
   return hasCreateVerb;
 }
 
-async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
+async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ctx = {}) {
   const { name, args = {} } = call;
   const isAdmin = role === 'admin';
   const canWrite = role !== 'consulta';
+  const chatId = String(ctx?.chatId || '').trim();
+  const pendingAction = ctx?.pendingAction || null;
+
+  // ── Resolução de Conta Contábil: aceita id (número), código ("3.2") ou nome ("Aluguel") ──
+  const resolveContaContabil = async (term) => {
+    const raw = String(term ?? '').trim();
+    if (!raw) return null;
+    const asNum = Number(raw);
+    if (Number.isInteger(asNum) && asNum > 0) {
+      const byId = await safeQuery(sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE id = ${asNum}`, []);
+      if (byId.length > 0) return byId[0];
+    }
+    const contas = await safeQuery(sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE ativo = true ORDER BY codigo ASC`, []);
+    if (contas.length === 0) return null;
+    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const target = norm(raw);
+    const byCode = contas.find((c) => norm(c.codigo) === target);
+    if (byCode) return byCode;
+    const byName = contas.find((c) => norm(c.nome) === target);
+    if (byName) return byName;
+    const byContains = contas.filter((c) => norm(c.nome).includes(target) || target.includes(norm(c.nome)));
+    if (byContains.length === 1) return byContains[0];
+    return null;
+  };
+
+  // ── Resolução de Empresa: casa o que o usuário/modelo disse com o valor canônico existente ──
+  const resolveEmpresa = async (term) => {
+    const raw = String(term ?? '').trim();
+    if (!raw) return null;
+    const scopeBase = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
+    const rows = await safeQuery(sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE ${scopeBase} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`, []);
+    const empresas = rows.map((r) => r.empresa);
+    if (empresas.length === 0) return null;
+    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const target = norm(raw);
+    const exact = empresas.find((e) => norm(e) === target);
+    if (exact) return exact;
+    const contains = empresas.filter((e) => norm(e).includes(target) || target.includes(norm(e)));
+    if (contains.length === 1) return contains[0];
+    return null;
+  };
+
+  // ── Localização robusta de lançamento: id OU fornecedor+valor+vencimento, em TODAS as
+  //    empresas e status do escopo. Se não achar, checa soft-delete (deleted_at) para nunca
+  //    afirmar "foi excluído" sem verificar de verdade. ────────────────────────────────
+  const findTransaction = async ({ rawId, fornecedor, valor, vencimento, statusSql, scopeBase, pendingTransactionId }) => {
+    const fornecedorArg = String(fornecedor || '').trim();
+    const vencimentoArg = String(vencimento || '').trim();
+    const valorArg = valor !== undefined && valor !== null && valor !== '' ? Number(valor) : null;
+    const validValor = valorArg !== null && Number.isFinite(valorArg) && valorArg > 0;
+    const activeScope = sql`${scopeBase} AND deleted_at IS NULL`;
+
+    const pendId = String(pendingTransactionId || rawId || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pendId);
+
+    const buildCriteria = () => {
+      const conds = [];
+      if (fornecedorArg) {
+        const fLike = `%${fornecedorArg}%`;
+        conds.push(sql`(immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike}) OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike}) OR (length(${fornecedorArg}) >= 4 AND word_similarity(immutable_unaccent(${fornecedorArg}), immutable_unaccent(fornecedor)) >= 0.50))`);
+      }
+      if (validValor) conds.push(sql`ABS(valor - ${valorArg}) < 0.02`);
+      if (vencimentoArg) {
+        let iso = null;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(vencimentoArg)) iso = vencimentoArg;
+        else if (/^\d{2}\/\d{2}\/\d{4}$/.test(vencimentoArg)) { const [d, m, y] = vencimentoArg.split('/'); iso = `${y}-${m}-${d}`; }
+        if (iso) conds.push(sql`vencimento = ${iso}`);
+      }
+      return conds;
+    };
+    const criteria = buildCriteria();
+
+    // 1) id (da ação pendente ou explícito) — prioridade máxima
+    if (isUuid) {
+      const byId = await safeQuery(sql`
+        SELECT id, fornecedor, descricao, valor, status, empresa, tipo, deleted_at,
+               TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+        FROM transactions WHERE id = ${pendId} AND ${activeScope}
+      `, []);
+      if (byId.length > 0) {
+        const c = byId[0];
+        const mismatch = validValor && Math.abs(Number(c.valor) - valorArg) > 0.05;
+        if (!mismatch) return { target: c };
+      }
+    }
+
+    // 2) fornecedor + valor + vencimento (todos os status e empresas do escopo)
+    if (criteria.length > 0) {
+      const candidates = await safeQuery(sql`
+        SELECT id, fornecedor, descricao, valor, status, empresa, tipo, deleted_at,
+               TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+        FROM transactions
+        WHERE ${activeScope} ${statusSql} AND ${sql.join(criteria, ' AND ')}
+        ORDER BY vencimento DESC, created_at DESC
+        LIMIT 8
+      `, []);
+      if (candidates.length === 1) return { target: candidates[0] };
+      if (candidates.length > 1) return { candidates };
+    }
+
+    // 3) checagem real de soft-delete (só responde com precisão; NÃO age sobre ele)
+    if (criteria.length > 0 || isUuid) {
+      const delConds = [...criteria];
+      if (isUuid) delConds.push(sql`id = ${pendId}`);
+      const deleted = await safeQuery(sql`
+        SELECT id, fornecedor, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, deleted_at
+        FROM transactions
+        WHERE ${scopeBase} AND deleted_at IS NOT NULL ${delConds.length ? sql`AND ${sql.join(delConds, ' AND ')}` : sql``}
+        LIMIT 5
+      `, []);
+      if (deleted.length > 0) return { softDeleted: deleted };
+    }
+
+    return { notFound: true };
+  };
 
   if (name === 'buscar_lancamentos') {
     const data = await queryTransactionsFiltered(args, uid, isAdmin, 50);
@@ -1236,17 +1446,7 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
 
   if (name === 'baixar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode dar baixa em lançamentos.' };
-    if (!hasExplicitUserWriteConfirmation(userMessage, 'baixa')) {
-      return {
-        ok: false,
-        blocked_by_guard: true,
-        error: 'Ação bloqueada por segurança: o usuário NÃO confirmou a baixa na mensagem atual. Não dê baixa sem confirmação explícita; responda à pergunta atual do usuário.',
-      };
-    }
-    const rawId = String(args.id || '').trim();
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
-    const fornecedorArg = String(args.fornecedor || '').trim();
-    const valorArg = args.valor !== undefined && args.valor !== null && args.valor !== '' ? Number(args.valor) : null;
+    const scopeBase = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
     const banco = await resolveBankName(args.banco);
     const dataPag = String(args.data_pagamento || '').trim();
     const juros = Number(args.juros || 0);
@@ -1254,57 +1454,32 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       return { ok: false, error: 'Banco e data_pagamento (YYYY-MM-DD) são obrigatórios.' };
     }
 
-    let targetRow = null;
-    const scopeSql = isAdmin
-      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
-      : sql`uid = ${uid} AND deleted_at IS NULL`;
+    const found = await findTransaction({
+      rawId: args.id,
+      fornecedor: args.fornecedor,
+      valor: args.valor,
+      vencimento: args.vencimento,
+      statusSql: sql`AND status != 'PAGO' AND pagamento IS NULL AND tipo != 'TRANSFERENCIA'`,
+      scopeBase,
+      pendingTransactionId: pendingAction?.action === 'baixa' ? pendingAction.transaction_id : null,
+    });
 
-    if (isUuid) {
-      const byId = await safeQuery(
-        sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento FROM transactions WHERE id = ${rawId} AND ${scopeSql}`,
-        []
-      );
-      if (byId.length > 0) {
-        const candidate = byId[0];
-        // Trava anti-alucinação de UUID: se o modelo passou valor/fornecedor que não bate com o ID, rejeita o ID!
-        const valorMismatch = valorArg !== null && Number.isFinite(valorArg) && valorArg > 0 && Math.abs(Number(candidate.valor) - valorArg) > 0.05;
-        if (!valorMismatch) {
-          targetRow = candidate;
-        }
-      }
+    if (found.notFound) {
+      return { ok: false, error: 'Lançamento em aberto não encontrado para dar baixa. Não foi excluído — apenas não localizei com os dados informados. Confirme fornecedor, valor e vencimento.' };
+    }
+    if (found.softDeleted) {
+      return { ok: false, soft_deleted: true, error: 'Este lançamento está EXCLUÍDO (soft-delete). Não é possível dar baixa nele.', excluidos: found.softDeleted };
+    }
+    if (found.candidates) {
+      await savePendingAction(chatId, { action: 'baixa', candidatos: found.candidates, fornecedor: args.fornecedor, valor: args.valor, vencimento: args.vencimento });
+      return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 lançamento em aberto com esses dados. Confirme qual deles baixar (ex: pela empresa ou vencimento).', candidatos: found.candidates };
     }
 
-    // Fallback inteligente: localiza título em aberto por fornecedor e/ou valor quando o UUID não foi preservado no histórico
-    if (!targetRow && (fornecedorArg || (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0))) {
-      let findWhere = sql`${scopeSql} AND status != 'PAGO' AND pagamento IS NULL AND tipo != 'TRANSFERENCIA'`;
-      if (fornecedorArg) {
-        const fLike = `%${fornecedorArg}%`;
-        findWhere = sql`${findWhere} AND (
-          immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike})
-          OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike})
-          OR (length(${fornecedorArg}) >= 4 AND word_similarity(immutable_unaccent(${fornecedorArg}), immutable_unaccent(fornecedor)) >= 0.50)
-        )`;
-      }
-      if (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0) {
-        findWhere = sql`${findWhere} AND ABS(valor - ${valorArg}) < 0.02`;
-      }
-      const candidates = await safeQuery(
-        sql`SELECT id, fornecedor, descricao, valor, status, empresa, tipo, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento FROM transactions WHERE ${findWhere} ORDER BY vencimento DESC, created_at DESC LIMIT 5`,
-        []
-      );
-      if (candidates.length === 1) {
-        targetRow = candidates[0];
-      } else if (candidates.length > 1) {
-        return {
-          ok: false,
-          ambiguous: true,
-          error: 'Encontrei mais de 1 lançamento em aberto com esses dados. Confirme qual deles baixar.',
-          candidatos: candidates,
-        };
-      }
+    const targetRow = found.target;
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'baixa', pendingAction)) {
+      await savePendingAction(chatId, { action: 'baixa', transaction_id: targetRow.id, fornecedor: targetRow.fornecedor, valor: Number(targetRow.valor), vencimento: targetRow.vencimento, empresa: targetRow.empresa });
+      return { ok: false, blocked_by_guard: true, error: 'Ação bloqueada por segurança: o usuário NÃO confirmou a baixa na mensagem atual. Confirme para eu dar baixa.', alvo: targetRow };
     }
-
-    if (!targetRow) return { ok: false, error: 'Lançamento em aberto não encontrado para dar baixa.' };
     if (targetRow.status === 'PAGO') return { ok: false, error: 'Este lançamento já está marcado como PAGO.' };
 
     const updated = await sql`
@@ -1323,13 +1498,14 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_BAIXA', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
     `, []);
+    await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, baixado: updated[0] };
   }
 
   if (name === 'criar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode criar lançamentos.' };
-    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar')) {
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar', pendingAction)) {
       return {
         ok: false,
         blocked_by_guard: true,
@@ -1340,19 +1516,34 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
     const fornecedor = String(args.fornecedor || '').trim();
     const descricao = String(args.descricao || '').trim();
     const valor = Number(args.valor || 0);
-    const empresa = String(args.empresa || 'CN').trim() || 'CN';
     const vencimento = String(args.vencimento || '').trim();
     const status = String(args.status || 'PENDENTE').toUpperCase() === 'PAGO' ? 'PAGO' : 'PENDENTE';
     const banco = (await resolveBankName(args.banco)) || null;
     const dataPag = status === 'PAGO'
       ? (/^\d{4}-\d{2}-\d{2}$/.test(String(args.data_pagamento || '')) ? String(args.data_pagamento) : vencimento)
       : null;
-    const ccId = Number.isInteger(Number(args.conta_contabil_id)) && Number(args.conta_contabil_id) > 0
-      ? Number(args.conta_contabil_id)
-      : null;
+    const ccResolved = await resolveContaContabil(args.conta_contabil ?? args.conta_contabil_id);
+    const ccId = ccResolved ? ccResolved.id : null;
     const numeroBoleto = args.numero_boleto && String(args.numero_boleto).trim()
       ? String(args.numero_boleto).trim().slice(0, 120)
       : null;
+
+    // Empresa: resolve para o valor canônico. Se não identificar, NÃO assume "CN" — pede.
+    let empresa = null;
+    if (args.empresa && String(args.empresa).trim()) {
+      empresa = await resolveEmpresa(args.empresa);
+    }
+    if (!empresa) {
+      const disponiveis = await safeQuery(sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE ${isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`, []);
+      const lista = disponiveis.map((r) => r.empresa).filter(Boolean);
+      return {
+        ok: false,
+        need_empresa: true,
+        error: lista.length > 0
+          ? `Preciso da empresa/unidade correta para lançar (opções já usadas: ${lista.join(', ')}). Informe a empresa e eu lanço.`
+          : 'Informe a empresa/unidade do lançamento (ex: CN, CEI, FACEMS) para eu lançar corretamente.',
+      };
+    }
 
     if (!fornecedor || !descricao || !Number.isFinite(valor) || valor <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) {
       return { ok: false, error: 'Fornecedor, descrição, valor positivo e vencimento (YYYY-MM-DD) são obrigatórios.' };
@@ -1368,6 +1559,7 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_CREATE', 'transactions', ${String(rows[0].id)}, NULL, ${JSON.stringify(rows[0])})
     `, []);
+    await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, lancamento: rows[0] };
   }
@@ -1413,7 +1605,7 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
 
   if (name === 'criar_recorrencia') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode cadastrar recorrências.' };
-    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar')) {
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'criar', pendingAction)) {
       return {
         ok: false,
         blocked_by_guard: true,
@@ -1425,7 +1617,11 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
     const valor = Number(args.valor || 0);
     const dia = Math.min(31, Math.max(1, Number(args.dia_vencimento) || 10));
     const tipo = String(args.tipo || '').toUpperCase() === 'RECEITA' ? 'RECEITA' : 'DESPESA';
-    const empresa = String(args.empresa || 'CN').trim() || 'CN';
+    let empresa = null;
+    if (args.empresa && String(args.empresa).trim()) empresa = await resolveEmpresa(args.empresa);
+    if (!empresa) {
+      return { ok: false, need_empresa: true, error: 'Informe a empresa/unidade da recorrência (ex: CN, CEI, FACEMS) para eu cadastrar corretamente.' };
+    }
     if (!fornecedor || !descricao || !Number.isFinite(valor) || valor <= 0) {
       return { ok: false, error: 'Fornecedor, descrição e valor positivo são obrigatórios.' };
     }
@@ -1438,48 +1634,41 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_CREATE', 'recorrencias', ${String(rows[0].id)}, NULL, ${JSON.stringify(rows[0])})
     `, []);
+    await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, recorrencia: rows[0] };
   }
 
   if (name === 'estornar_baixa') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode estornar baixas.' };
-    if (!hasExplicitUserWriteConfirmation(userMessage, 'estornar')) {
-      return {
-        ok: false,
-        blocked_by_guard: true,
-        error: 'Ação bloqueada: o usuário NÃO confirmou o estorno na mensagem atual. Confirme antes de estornar.',
-      };
-    }
-    const rawId = String(args.id || '').trim();
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
-    const fornecedorArg = String(args.fornecedor || '').trim();
-    const valorArg = args.valor !== undefined && args.valor !== null && args.valor !== '' ? Number(args.valor) : null;
-    const scopeSql = isAdmin
-      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
-      : sql`uid = ${uid} AND deleted_at IS NULL`;
+    const scopeBase = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
 
-    let targetRow = null;
-    if (isUuid) {
-      const byId = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, banco, empresa FROM transactions WHERE id = ${rawId} AND ${scopeSql}`, []);
-      if (byId.length > 0) targetRow = byId[0];
+    const found = await findTransaction({
+      rawId: args.id,
+      fornecedor: args.fornecedor,
+      valor: args.valor,
+      vencimento: args.vencimento,
+      statusSql: sql`AND status = 'PAGO' AND tipo != 'TRANSFERENCIA'`,
+      scopeBase,
+      pendingTransactionId: pendingAction?.action === 'estornar' ? pendingAction.transaction_id : null,
+    });
+
+    if (found.notFound) {
+      return { ok: false, error: 'Lançamento pago não encontrado para estornar. Não foi excluído — apenas não localizei. Confirme fornecedor, valor e vencimento.' };
     }
-    if (!targetRow && (fornecedorArg || (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0))) {
-      let findWhere = sql`${scopeSql} AND status = 'PAGO' AND tipo != 'TRANSFERENCIA'`;
-      if (fornecedorArg) {
-        const fLike = `%${fornecedorArg}%`;
-        findWhere = sql`${findWhere} AND (immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike}) OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike}))`;
-      }
-      if (valorArg !== null && Number.isFinite(valorArg) && valorArg > 0) {
-        findWhere = sql`${findWhere} AND ABS(valor - ${valorArg}) < 0.02`;
-      }
-      const candidates = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, banco, empresa FROM transactions WHERE ${findWhere} ORDER BY pagamento DESC, updated_at DESC LIMIT 5`, []);
-      if (candidates.length === 1) targetRow = candidates[0];
-      else if (candidates.length > 1) {
-        return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 pagamento com esses dados. Especifique qual deseja estornar.', candidatos: candidates };
-      }
+    if (found.softDeleted) {
+      return { ok: false, soft_deleted: true, error: 'Este lançamento está EXCLUÍDO (soft-delete). Não é possível estorná-lo.', excluidos: found.softDeleted };
     }
-    if (!targetRow) return { ok: false, error: 'Lançamento pago não encontrado para estornar.' };
+    if (found.candidates) {
+      await savePendingAction(chatId, { action: 'estornar', candidatos: found.candidates, fornecedor: args.fornecedor, valor: args.valor, vencimento: args.vencimento });
+      return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 pagamento com esses dados. Especifique qual estornar.', candidatos: found.candidates };
+    }
+
+    const targetRow = found.target;
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'estornar', pendingAction)) {
+      await savePendingAction(chatId, { action: 'estornar', transaction_id: targetRow.id, fornecedor: targetRow.fornecedor, valor: Number(targetRow.valor), vencimento: targetRow.vencimento, empresa: targetRow.empresa });
+      return { ok: false, blocked_by_guard: true, error: 'Ação bloqueada: o usuário NÃO confirmou o estorno. Confirme antes de estornar.', alvo: targetRow };
+    }
     if (targetRow.status !== 'PAGO') return { ok: false, error: 'Este lançamento já está em aberto.' };
 
     const updated = await sql`
@@ -1493,49 +1682,39 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_ESTORNO', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
     `, []);
+    await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, estornado: updated[0] };
   }
 
   if (name === 'editar_lancamento') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode editar lançamentos.' };
-    if (!hasExplicitUserWriteConfirmation(userMessage, 'editar')) {
-      return {
-        ok: false,
-        blocked_by_guard: true,
-        error: 'Ação bloqueada: o usuário NÃO confirmou a edição na mensagem atual. Confirme antes de alterar.',
-      };
-    }
-    const rawId = String(args.id || '').trim();
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
-    const fornecedorArg = String(args.fornecedor || '').trim();
-    const valorAtual = args.valor_atual !== undefined && args.valor_atual !== null && args.valor_atual !== '' ? Number(args.valor_atual) : null;
-    const scopeSql = isAdmin
-      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
-      : sql`uid = ${uid} AND deleted_at IS NULL`;
+    const scopeBase = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
 
-    let targetRow = null;
-    if (isUuid) {
-      const byId = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, empresa, numero_boleto FROM transactions WHERE id = ${rawId} AND ${scopeSql}`, []);
-      if (byId.length > 0) targetRow = byId[0];
-    }
-    if (!targetRow && (fornecedorArg || (valorAtual !== null && Number.isFinite(valorAtual) && valorAtual > 0))) {
-      let findWhere = sql`${scopeSql} AND tipo != 'TRANSFERENCIA'`;
-      if (fornecedorArg) {
-        const fLike = `%${fornecedorArg}%`;
-        findWhere = sql`${findWhere} AND (immutable_unaccent(fornecedor) ILIKE immutable_unaccent(${fLike}) OR immutable_unaccent(coalesce(descricao, '')) ILIKE immutable_unaccent(${fLike}))`;
-      }
-      if (valorAtual !== null && Number.isFinite(valorAtual) && valorAtual > 0) {
-        findWhere = sql`${findWhere} AND ABS(valor - ${valorAtual}) < 0.02`;
-      }
-      const candidates = await safeQuery(sql`SELECT id, fornecedor, descricao, valor, status, empresa, numero_boleto FROM transactions WHERE ${findWhere} ORDER BY created_at DESC LIMIT 5`, []);
-      if (candidates.length === 1) targetRow = candidates[0];
-      else if (candidates.length > 1) {
-        return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 lançamento. Especifique qual editar.', candidatos: candidates };
-      }
-    }
-    if (!targetRow) return { ok: false, error: 'Lançamento não encontrado para edição.' };
+    const found = await findTransaction({
+      rawId: args.id,
+      fornecedor: args.fornecedor,
+      valor: args.valor_atual,
+      vencimento: args.vencimento,
+      statusSql: sql`AND tipo != 'TRANSFERENCIA'`,
+      scopeBase,
+      pendingTransactionId: pendingAction?.action === 'editar' ? pendingAction.transaction_id : null,
+    });
 
+    if (found.notFound) {
+      return { ok: false, error: 'Lançamento não encontrado para edição. Não foi excluído — apenas não localizei. Confirme fornecedor, valor e vencimento.' };
+    }
+    if (found.softDeleted) {
+      return { ok: false, soft_deleted: true, error: 'Este lançamento está EXCLUÍDO (soft-delete). Não é possível editá-lo.', excluidos: found.softDeleted };
+    }
+    if (found.candidates) {
+      await savePendingAction(chatId, { action: 'editar', candidatos: found.candidates, fornecedor: args.fornecedor, valor: args.valor_atual, vencimento: args.vencimento });
+      return { ok: false, ambiguous: true, error: 'Encontrei mais de 1 lançamento. Especifique qual editar (ex: pela empresa ou vencimento).', candidatos: found.candidates };
+    }
+
+    const targetRow = found.target;
+
+    // Monta os campos a alterar. Empresa e conta contábil agora aceitam nome/código (resolvidos no servidor).
     const fields = [];
     if (args.novo_valor !== undefined && Number.isFinite(Number(args.novo_valor)) && Number(args.novo_valor) > 0) {
       fields.push(sql`valor = ROUND(${Number(args.novo_valor)}::numeric, 2)`);
@@ -1547,26 +1726,34 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       fields.push(sql`descricao = ${String(args.nova_descricao).trim().slice(0, 300)}`);
     }
     if (args.nova_empresa && String(args.nova_empresa).trim()) {
-      fields.push(sql`empresa = ${String(args.nova_empresa).trim().slice(0, 80)}`);
+      const resolvida = (await resolveEmpresa(args.nova_empresa)) || String(args.nova_empresa).trim();
+      fields.push(sql`empresa = ${resolvida.slice(0, 80)}`);
     }
     if (args.numero_boleto !== undefined && String(args.numero_boleto).trim()) {
       fields.push(sql`numero_boleto = ${String(args.numero_boleto).trim().slice(0, 120)}`);
     }
-    if (args.conta_contabil_id !== undefined && Number.isInteger(Number(args.conta_contabil_id)) && Number(args.conta_contabil_id) > 0) {
-      fields.push(sql`conta_contabil_id = ${Number(args.conta_contabil_id)}`);
+    const ccResolved = await resolveContaContabil(args.conta_contabil ?? args.conta_contabil_id);
+    if (ccResolved) {
+      fields.push(sql`conta_contabil_id = ${ccResolved.id}`);
     }
     if (fields.length === 0) return { ok: false, error: 'Nenhum campo válido informado para edição.' };
+
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'editar', pendingAction)) {
+      await savePendingAction(chatId, { action: 'editar', transaction_id: targetRow.id, fornecedor: targetRow.fornecedor, valor: Number(targetRow.valor), vencimento: targetRow.vencimento, empresa: targetRow.empresa });
+      return { ok: false, blocked_by_guard: true, error: 'Ação bloqueada: o usuário NÃO confirmou a edição. Confirme antes de alterar.', alvo: targetRow };
+    }
 
     const setClause = fields.reduce((acc, curr, i) => (i === 0 ? curr : sql`${acc}, ${curr}`), sql``);
     const updated = await sql`
       UPDATE transactions
       SET ${setClause}, updated_at = NOW(), updated_by = ${uid}
       WHERE id = ${targetRow.id}
-      RETURNING id, fornecedor, descricao, empresa, valor, status, numero_boleto, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento`;
+      RETURNING id, fornecedor, descricao, empresa, valor, status, numero_boleto, conta_contabil_id, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento`;
     await safeQuery(sql`
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_UPDATE', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
     `, []);
+    await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, atualizado: updated[0] };
   }
@@ -1728,7 +1915,7 @@ async function callDeepSeekApi(apiKey, payload, timeoutMs = 15000) {
  * Núcleo reutilizável do Agente Financeiro CN (usado pelo Chat Web e pelo Telegram Bot).
  * Motor Híbrido: DeepSeek V3 (raciocínio + ferramentas + SQL) + Gemini Flash (áudio/foto/PDF e fallback).
  */
-export async function askCnFinancialAgent({ uid, role = 'user', question = '', history = [], channel = 'web', media = null }) {
+export async function askCnFinancialAgent({ uid, role = 'user', question = '', history = [], channel = 'web', media = null, chatId = '' }) {
   const agentStartedAt = Date.now();
   const isAdmin = role === 'admin';
   const cleanQuestion = String(question || '').trim().slice(0, 1000);
@@ -1737,6 +1924,10 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   }
 
   const snapshot = await buildFinancialSnapshot(uid, isAdmin);
+
+  // Ação pendente da conversa (Telegram): mantém o lançamento em andamento entre mensagens
+  const pendingAction = chatId ? await loadPendingAction(chatId) : null;
+  const toolContext = { chatId, pendingAction };
   const deepseekKey = String(process.env.DEEPSEEK_API_KEY || '').trim();
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
 
@@ -1784,7 +1975,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '5. ANÁLISES E TOTAIS: `buscar_lancamentos` já retorna `resumo` (total, receitas, despesas, pago, em aberto), `por_empresa`, `por_conta` (por categoria/conta contábil) e `por_mes` (evolução mensal). Use esses campos para rankings, "quanto gastei por categoria", "como evoluiu mês a mês" e comparações — não invente totais somando de cabeça itens da lista quando o campo agregado existe. Para comparativo entre meses/empresas e DRE use `comparar_periodos_dre`. Você pode chamar mais de uma ferramenta na mesma resposta quando precisar de dados diferentes (ex: total por categoria + lista de vencidos).',
     '6. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '7. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '8. BAIXA, LANÇAMENTO, EDIÇÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa ou editar um lançamento — use `editar_lancamento`! Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
+    '8. BAIXA, LANÇAMENTO, EDIÇÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa ou editar um lançamento — use `editar_lancamento`! Para trocar a empresa de um lançamento, use `editar_lancamento` com `nova_empresa` — NUNCA exclua e recrie o lançamento. Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Ao localizar um lançamento para baixar/editar/estornar, passe SEMPRE `fornecedor` + `valor` + `vencimento` juntos quando houver vários títulos do mesmo fornecedor (ex: 3 boletos Hapvida) — e se a ferramenta retornar `candidatos`, mostre cada candidato com EMPRESA e VENCIMENTO e pergunte qual, em vez de chutar. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. NUNCA afirme que um lançamento "foi excluído" por conta própria: só afirme exclusão se a ferramenta retornar `soft_deleted: true`; se retornar `notFound`, diga apenas que não localizou e peça fornecedor, valor e vencimento. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
     '9. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
@@ -1923,7 +2114,8 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
               uid,
               role,
               artifacts,
-              effectiveUserMessage
+              effectiveUserMessage,
+              toolContext
             );
             dsMessages.push({
               role: 'tool',
@@ -2013,7 +2205,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
           const toolResults = [];
           for (const fc of fnCalls) {
             executedTools.push(fc.name || 'unknown');
-            const out = await executeAgentTool(fc, uid, role, artifacts, effectiveUserMessage);
+            const out = await executeAgentTool(fc, uid, role, artifacts, effectiveUserMessage, toolContext);
             toolResults.push({ tool: fc.name, args: fc.args, result: out });
           }
           currentPrompt = `${currentPrompt}\n\n<tool_results step="${step + 1}">\n${JSON.stringify(toolResults)}\n</tool_results>\n\nSe os dados já respondem completamente ao usuário, dê a resposta final clara e objetiva. Se ainda faltar algum dado, chame outras ferramentas na mesma resposta. Se veio vazio por filtro muito restrito, você pode chamar buscar_lancamentos novamente com filtro mais amplo.`;

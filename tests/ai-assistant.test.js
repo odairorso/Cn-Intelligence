@@ -5,6 +5,9 @@ import {
   decodeLinhaDigitavelBoleto,
   extractPdfTextFromBase64,
   hasExplicitUserWriteConfirmation,
+  savePendingAction,
+  loadPendingAction,
+  clearPendingAction,
 } from '../api/_handlers/aiAssistant.js';
 import { splitTelegramChunks } from '../api/_handlers/telegram.js';
 
@@ -54,6 +57,39 @@ test('splitTelegramChunks divide respostas longas sem perder conteúdo', () => {
   const joined = chunks.join('\n').replace(/\s+/g, ' ').trim();
   const original = longText.replace(/\s+/g, ' ').trim();
   assert.equal(joined, original);
+});
+
+test('hasExplicitUserWriteConfirmation aceita correção ("não, é a conta X") e resposta curta com ação pendente', () => {
+  // Correção que começa com "não" NÃO é mais bloqueada
+  assert.equal(hasExplicitUserWriteConfirmation('não, é a conta 3.2', 'editar'), true);
+  assert.equal(hasExplicitUserWriteConfirmation('troca pra CN', 'editar'), true);
+  assert.equal(hasExplicitUserWriteConfirmation('não, troca pra FACEMS', 'editar'), true);
+
+  // Com ação pendente, a resposta curta do usuário (nome da conta, código, "sim") confirma
+  assert.equal(hasExplicitUserWriteConfirmation('Aluguel', 'editar', { action: 'editar', transaction_id: 'x' }), true);
+  assert.equal(hasExplicitUserWriteConfirmation('3.2', 'editar', { action: 'editar' }), true);
+  assert.equal(hasExplicitUserWriteConfirmation('sim', 'baixa', { action: 'baixa', transaction_id: 'x' }), true);
+  assert.equal(hasExplicitUserWriteConfirmation('FACEMS', 'editar', { action: 'editar' }), true);
+
+  // Negação/cancelamento puros continuam bloqueados, mesmo com pendência
+  assert.equal(hasExplicitUserWriteConfirmation('não', 'editar', { action: 'editar' }), false);
+  assert.equal(hasExplicitUserWriteConfirmation('cancela', 'editar', { action: 'editar' }), false);
+});
+
+test('savePendingAction/loadPendingAction/clearPendingAction guardam o id do lançamento entre mensagens', async () => {
+  const chat = 'test-chat-pending-123';
+  await clearPendingAction(chat);
+  assert.equal(await loadPendingAction(chat), null);
+
+  await savePendingAction(chat, { action: 'editar', transaction_id: '550e8400-e29b-41d4-a716-446655440000', empresa: 'FACEMS' });
+  const loaded = await loadPendingAction(chat);
+  assert.ok(loaded);
+  assert.equal(loaded.action, 'editar');
+  assert.equal(loaded.transaction_id, '550e8400-e29b-41d4-a716-446655440000');
+  assert.equal(loaded.empresa, 'FACEMS');
+
+  await clearPendingAction(chat);
+  assert.equal(await loadPendingAction(chat), null);
 });
 
 test('extractPdfTextFromBase64 extrai texto de PDF de boleto localmente sem depender do Gemini', async () => {

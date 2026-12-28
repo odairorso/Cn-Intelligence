@@ -1,6 +1,6 @@
 import { sql } from '../_db.js';
 import { safeEqual, handleError } from '../_utils.js';
-import { askCnFinancialAgent } from './aiAssistant.js';
+import { askCnFinancialAgent, clearPendingAction } from './aiAssistant.js';
 
 const fmtBRL = (n) =>
   Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -223,6 +223,7 @@ export async function handleTelegramWebhook(req, res) {
       try {
         await sql`DELETE FROM telegram_messages WHERE chat_id = ${chatId}`;
       } catch { /* ignore */ }
+      await clearPendingAction(chatId);
       await sendTelegramMessage(botToken, chatId, 'Memória da conversa limpa! Pode começar uma nova consulta.');
       return res.status(200).json({ ok: true });
     }
@@ -408,6 +409,7 @@ export async function handleTelegramWebhook(req, res) {
         history,
         channel: 'telegram',
         media,
+        chatId,
       });
     } finally {
       stopTyping();
