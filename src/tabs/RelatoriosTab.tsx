@@ -437,9 +437,11 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, centrosCusto 
     .summary-box.success { border-color: #10b981; background-color: #ecfdf5; }
 
     table { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: fixed; }
-    th { background: #f8fafc; padding: 4px 3px; border: 1px solid #e2e8f0; text-align: left; font-weight: 800; text-transform: uppercase; font-size: 6pt; color: #475569; overflow: hidden; }
+    th { background: #f8fafc; padding: 4px 2px; border: 1px solid #e2e8f0; text-align: left; font-weight: 800; text-transform: uppercase; font-size: 5.8pt; color: #475569; overflow: hidden; }
     td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .total-row td { font-weight: 800; background: #f1f5f9 !important; border-top: 2px solid #334155; padding: 5px 3px !important; }
+    .total-row td, .pending-row td { overflow: visible; text-overflow: clip; white-space: normal; }
+    .total-row td { font-weight: 800; background: #f1f5f9 !important; border-top: 2px solid #334155; padding: 6px 4px !important; }
+    .pending-row td { background-color: #fffbeb !important; padding: 8px 4px !important; }
     .footer { margin-top: 8px; font-size: 6.5pt; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 5px; font-weight: 600; page-break-inside: avoid; break-inside: avoid; }
     .footer p { margin: 0; padding: 0; }
     @media print {
@@ -493,41 +495,41 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, centrosCusto 
   <table>
     <thead>
       <tr>
-        <th style="width:22px;text-align:center">#</th>
-        <th style="width:50px;text-align:center">Tipo</th>
-        <th style="width:19%">Fornecedor</th>
-        <th style="width:18%">Descrição</th>
-        <th style="width:50px;text-align:center">Empresa</th>
-        <th style="width:55px;text-align:center">Vencimento</th>
-        <th style="width:55px;text-align:center">Pagamento</th>
-        <th style="width:62px;text-align:right">Valor</th>
-        <th style="width:50px;text-align:right">Juros</th>
-        <th style="width:62px;text-align:right">Total</th>
-        <th style="width:50px;text-align:center">Status</th>
+        <th style="width:20px;text-align:center">#</th>
+        <th style="width:46px;text-align:center">Tipo</th>
+        <th style="width:17%">Fornecedor</th>
+        <th style="width:16%">Descrição</th>
+        <th style="width:48px;text-align:center">Empresa</th>
+        <th style="width:58px;text-align:center">Vencimento</th>
+        <th style="width:58px;text-align:center">Pagamento</th>
+        <th style="width:66px;text-align:right">Valor</th>
+        <th style="width:44px;text-align:right">Juros</th>
+        <th style="width:78px;text-align:right">Total</th>
+        <th style="width:56px;text-align:center">Status</th>
       </tr>
     </thead>
     <tbody>
       ${rows}
       <tr class="total-row">
-        <td colspan="7" style="padding:6px 8px;text-align:right;text-transform:uppercase;letter-spacing:1px;font-size:8.5pt">Resumo de Saldos</td>
-        <td style="padding:6px 8px;text-align:right;color:#64748b;font-size:7.5pt;line-height:1.2">
+        <td colspan="7" style="text-align:right;text-transform:uppercase;letter-spacing:0.6px;font-size:8pt">Resumo de Saldos</td>
+        <td style="text-align:right;color:#64748b;font-size:6.8pt;line-height:1.25;white-space:nowrap">
           (+) ${periodTotals.totalReceitas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}<br/>
           (-) ${periodTotals.totalDespesas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
         </td>
-        <td style="padding:6px 8px;text-align:right;color:#ef4444;font-size:8.5pt">${periodTotals.jurosTotal > 0 ? periodTotals.jurosTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '-'}</td>
-        <td style="padding:6px 8px;text-align:right;font-size:11pt;color:${periodTotals.total >= 0 ? '#10b981' : '#ef4444'}">
+        <td style="text-align:right;color:#ef4444;font-size:7.5pt;white-space:nowrap">${periodTotals.jurosTotal > 0 ? periodTotals.jurosTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '-'}</td>
+        <td style="text-align:right;font-size:8.5pt;white-space:nowrap;color:${periodTotals.total >= 0 ? '#10b981' : '#ef4444'}">
           ${periodTotals.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-          <div style="font-size:7.5pt;color:#64748b;font-weight:700;">RESULTADO PREVISTO DO PERÍODO</div>
+          <div style="font-size:5.5pt;color:#64748b;font-weight:700;white-space:normal;line-height:1.15;margin-top:1px;">RESULTADO PREVISTO DO PERÍODO</div>
         </td>
-        <td style="padding:6px 8px;text-align:center;font-size:7.5pt;color:#64748b">${periodTotals.count} registros</td>
+        <td style="text-align:center;font-size:6.8pt;color:#64748b;line-height:1.2">${periodTotals.count} ${periodTotals.count === 1 ? 'registro' : 'registros'}</td>
       </tr>
       ${periodTotals.naoPagoDespesas > 0 ? `
-      <tr style="background-color: #fffbeb;">
-        <td colspan="9" style="padding:12px;text-align:right;font-weight:800;color:#b45309;text-transform:uppercase;font-size:9pt">Total Pendente a Pagar (Em Aberto):</td>
-        <td style="padding:12px;text-align:right;font-size:14pt;color:#f59e0b;font-weight:900;">
+      <tr class="pending-row">
+        <td colspan="8" style="text-align:right;font-weight:800;color:#b45309;text-transform:uppercase;font-size:8pt">Total Pendente a Pagar (Em Aberto):</td>
+        <td colspan="2" style="text-align:right;font-size:10pt;color:#f59e0b;font-weight:900;white-space:nowrap;">
           - ${periodTotals.naoPagoDespesas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
         </td>
-        <td style="padding:12px;text-align:center;font-size:8pt;color:#b45309;font-weight:800;">${periodTotals.naoPagoDespesasCount} PENDÊNCIAS</td>
+        <td style="text-align:center;font-size:6.5pt;color:#b45309;font-weight:800;line-height:1.2;">${periodTotals.naoPagoDespesasCount} ${periodTotals.naoPagoDespesasCount === 1 ? 'PENDÊNCIA' : 'PENDÊNCIAS'}</td>
       </tr>` : ''}
     </tbody>
   </table>
