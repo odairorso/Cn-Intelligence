@@ -84,6 +84,7 @@ async function buildFinancialSnapshotUncached(uid, isAdmin) {
     empresasAtivas,
     banksResumo,
     recorrenciasResumo,
+    aprendizados,
   ] = await Promise.all([
     safeQuery(sql`
       SELECT
@@ -188,6 +189,13 @@ async function buildFinancialSnapshotUncached(uid, isAdmin) {
       FROM recorrencias
       WHERE ${isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`} AND ativo = true
     `, [{ qtd: 0, total_mensal: 0 }]),
+    safeQuery(sql`
+      SELECT fornecedor, empresa, conta_contabil_id, confirmacoes
+      FROM correcoes_aprendidas
+      WHERE ${isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`}
+      ORDER BY confirmacoes DESC, atualizado_em DESC
+      LIMIT 30
+    `, []),
   ]);
 
   const yesterdayDate = new Date(localNow.getTime() - 86_400_000);
@@ -227,6 +235,12 @@ async function buildFinancialSnapshotUncached(uid, isAdmin) {
       };
     }),
     recorrenciasAtivas: recorrenciasResumo[0] || { qtd: 0, total_mensal: 0 },
+    aprendizadoFornecedores: aprendizados.map((a) => ({
+      fornecedor: a.fornecedor,
+      empresa: a.empresa,
+      conta_contabil_id: a.conta_contabil_id,
+      confirmacoes: a.confirmacoes,
+    })),
   };
 }
 
@@ -943,6 +957,55 @@ export async function clearPendingAction(chatId) {
   }
 }
 
+// ── Aprendizado de correções (fornecedor → empresa/conta contábil) ─────────────
+// Quando o usuário corrige a empresa ou a conta contábil de um lançamento, o bot
+// guarda o mapeamento e passa a usá-lo nas próximas vezes — aprende com as correções.
+async function ensureLearnedTable() {
+  try {
+    await sql`CREATE TABLE IF NOT EXISTS correcoes_aprendidas (
+      id SERIAL PRIMARY KEY,
+      uid VARCHAR(100) NOT NULL,
+      fornecedor_normalizado VARCHAR(255) NOT NULL,
+      fornecedor VARCHAR(255),
+      empresa VARCHAR(100),
+      conta_contabil_id INTEGER,
+      confirmacoes INTEGER NOT NULL DEFAULT 1,
+      atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      UNIQUE (uid, fornecedor_normalizado)
+    )`;
+    await sql`CREATE INDEX IF NOT EXISTS idx_correcoes_aprendidas_uid ON correcoes_aprendidas (uid, confirmacoes DESC)`;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const normalizeFornecedorKey = (s) => String(s || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]/g, '').trim();
+
+async function learnCorrection(uid, fornecedor, empresa, contaContabilId) {
+  const fnorm = normalizeFornecedorKey(fornecedor);
+  if (!uid || !fnorm) return;
+  if (!empresa && !contaContabilId) return;
+  try {
+    if (await ensureLearnedTable()) {
+      await sql`
+        INSERT INTO correcoes_aprendidas (uid, fornecedor_normalizado, fornecedor, empresa, conta_contabil_id, confirmacoes)
+        VALUES (${uid}, ${fnorm}, ${String(fornecedor || '').trim().slice(0, 255)}, ${empresa || null}, ${contaContabilId || null}, 1)
+        ON CONFLICT (uid, fornecedor_normalizado) DO UPDATE SET
+          fornecedor = EXCLUDED.fornecedor,
+          empresa = COALESCE(EXCLUDED.empresa, correcoes_aprendidas.empresa),
+          conta_contabil_id = COALESCE(EXCLUDED.conta_contabil_id, correcoes_aprendidas.conta_contabil_id),
+          confirmacoes = correcoes_aprendidas.confirmacoes + 1,
+          atualizado_em = NOW()
+      `;
+    }
+  } catch {
+    /* aprendizado é melhor-esforço; nunca bloqueia a operação principal */
+  }
+}
+
 export function hasExplicitUserWriteConfirmation(userMessage, actionType, pendingAction = null) {
   const raw = String(userMessage || '').trim();
   if (!raw) return false;
@@ -1559,6 +1622,8 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_CREATE', 'transactions', ${String(rows[0].id)}, NULL, ${JSON.stringify(rows[0])})
     `, []);
+    // Aprende: associa fornecedor → empresa e/ou conta contábil informadas pelo usuário.
+    await learnCorrection(uid, fornecedor, empresa, ccId);
     await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, lancamento: rows[0] };
@@ -1716,6 +1781,7 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
 
     // Monta os campos a alterar. Empresa e conta contábil agora aceitam nome/código (resolvidos no servidor).
     const fields = [];
+    let empresaFinal = null;
     if (args.novo_valor !== undefined && Number.isFinite(Number(args.novo_valor)) && Number(args.novo_valor) > 0) {
       fields.push(sql`valor = ROUND(${Number(args.novo_valor)}::numeric, 2)`);
     }
@@ -1726,8 +1792,8 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
       fields.push(sql`descricao = ${String(args.nova_descricao).trim().slice(0, 300)}`);
     }
     if (args.nova_empresa && String(args.nova_empresa).trim()) {
-      const resolvida = (await resolveEmpresa(args.nova_empresa)) || String(args.nova_empresa).trim();
-      fields.push(sql`empresa = ${resolvida.slice(0, 80)}`);
+      empresaFinal = (await resolveEmpresa(args.nova_empresa)) || String(args.nova_empresa).trim();
+      fields.push(sql`empresa = ${empresaFinal.slice(0, 80)}`);
     }
     if (args.numero_boleto !== undefined && String(args.numero_boleto).trim()) {
       fields.push(sql`numero_boleto = ${String(args.numero_boleto).trim().slice(0, 120)}`);
@@ -1753,6 +1819,10 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
       INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
       VALUES (${uid}, 'AI_UPDATE', 'transactions', ${String(targetRow.id)}, ${JSON.stringify(targetRow)}, ${JSON.stringify(updated[0])})
     `, []);
+    // Aprende com a correção: associa fornecedor → empresa e/ou conta contábil.
+    if (empresaFinal || ccResolved) {
+      await learnCorrection(uid, targetRow.fornecedor, empresaFinal || targetRow.empresa || null, ccResolved ? ccResolved.id : null);
+    }
     await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, atualizado: updated[0] };
@@ -1979,6 +2049,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '9. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
+    '12. APRENDIZADO (FORNECEDOR → EMPRESA/CONTA): o snapshot traz `aprendizadoFornecedores` — mapeamentos que você aprendeu com correções passadas (fornecedor → empresa e/ou conta contábil, com `confirmacoes`). Ao lançar ou classificar um lançamento de um fornecedor já conhecido, use esse mapeamento para preencher `empresa` e `conta_contabil` automaticamente, em vez de perguntar de novo. Se o que o usuário disser AGORA conflitar com o aprendizado, o que ele disse agora tem prioridade.',
   ].join('\n');
 
   const mediaInstruction = mediaKind === 'audio'
@@ -2068,13 +2139,23 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     audioTranscript ? `\n\n<transcricao_audio>\n${audioTranscript}\n</transcricao_audio>` : '',
   ].filter(Boolean).join('');
 
+  // Perguntas analíticas/complexas usam o modelo de raciocínio (deepseek-reasoner);
+  // perguntas simples continuam no modelo rápido (deepseek-chat) — rápido e barato.
+  const isComplexQuestion = (q) => {
+    const s = String(q || '').toLowerCase();
+    if (s.length > 120) return true;
+    return /\b(por que|porque|compar|anali[sz]|anomalia|relat[oó]rio|dre|proje[cç]|tend[eê]ncia|evolu|explique|detalh|vis[aã]o geral|planej|simula|or[cç]amento|duplicad|fora do padr[aã]o|ranking|m[eé]dia|quais contas|maiores gastos)\b/.test(s);
+  };
+
   // ── MOTOR 1 (PRINCIPAL): DeepSeek V3 (deepseek-chat) — raciocínio superior, rápido (~2–3s) e preciso ──
   // PDFs com texto extraído localmente vão direto pro DeepSeek V3 (evita 503/504 do Gemini e responde em ~2s).
   // Apenas fotos, áudios e PDFs escaneados sem texto precisam ir direto pro Gemini multimodal.
   const canUseDeepSeek = Boolean(deepseekKey) && (!media?.dataBase64 || hasUsablePdfText);
   if (canUseDeepSeek) {
     try {
-      const dsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+      const baseDsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+      const reasoningDsModel = process.env.DEEPSEEK_REASONING_MODEL || 'deepseek-reasoner';
+      const dsModel = isComplexQuestion(cleanQuestion) ? reasoningDsModel : baseDsModel;
       const openAiTools = toOpenAiTools(allowedDecls);
       const dsMessages = [
         { role: 'system', content: systemInstruction },
@@ -2165,11 +2246,6 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
   // Perguntas analíticas/complexas ganham um pouco de raciocínio (mais precisão);
   // perguntas simples continuam com thinkingBudget 0 (resposta rápida no Telegram).
-  const isComplexQuestion = (q) => {
-    const s = String(q || '').toLowerCase();
-    if (s.length > 120) return true;
-    return /\b(por que|porque|compar|anali[sz]|anomalia|relat[oó]rio|dre|proje[cç]|tend[eê]ncia|evolu|explique|detalh|vis[aã]o geral|planej|simula|or[cç]amento|duplicad|fora do padr[aã]o|ranking|m[eé]dia|quais contas|maiores gastos)\b/.test(s);
-  };
   const geminiThinkingBudget = mediaKind ? 0 : (isComplexQuestion(cleanQuestion) ? 1024 : 0);
 
   for (const modelName of models) {
