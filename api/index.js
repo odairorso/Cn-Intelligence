@@ -423,6 +423,7 @@ export default async function handler(req, res) {
         case 'recorrencias': { const m = await import('./_handlers/recorrencias.js'); return m.handleRecorrencias(req, res); }
         case 'recorrencias-gerar': { const m = await import('./_handlers/recorrencias.js'); return m.handleGerarRecorrencias(req, res); }
         case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
+        case 'audit-resumo': { const m = await import('./_handlers/audit.js'); return m.handleAuditResumo(req, res); }
         case 'ai-assistant': { const m = await import('./_handlers/aiAssistant.js'); return m.handleAiAssistant(req, res); }
         case 'muse-lancamentos': { const m = await import('./_handlers/muse.js'); return m.handleMuseLancamentos(req, res); }
         case 'muse-saldos': { const m = await import('./_handlers/muse.js'); return m.handleMuseSaldos(req, res); }

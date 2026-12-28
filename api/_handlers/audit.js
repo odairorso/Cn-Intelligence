@@ -58,3 +58,44 @@ export async function handleAuditLogs(req, res) {
     return handleError(res, e, 'audit.js handleAuditLogs');
   }
 }
+
+// GET /api?route=audit-resumo — resumo agregado do log (para "ver no que melhorar").
+// Aceita os mesmos filtros de audit-logs (action/usuario/tabela/de/ate) e devolve
+// contagens por ação, por usuário, por tabela e por dia.
+export async function handleAuditResumo(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+
+  const decoded = verifyToken(req);
+  if (!decoded || decoded.role !== 'admin') {
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem consultar a auditoria.' });
+  }
+
+  try {
+    const f = buildAuditFilters(req.query);
+
+    let where = sql`WHERE 1=1`;
+    if (f.action && f.action !== 'TODOS') where = sql`${where} AND action = ${f.action}`;
+    if (f.usuario) where = sql`${where} AND user_uid ILIKE ${`%${f.usuario}%`}`;
+    if (f.tabela) where = sql`${where} AND tabela = ${f.tabela}`;
+    if (f.de) where = sql`${where} AND created_at::date >= ${f.de}::date`;
+    if (f.ate) where = sql`${where} AND created_at::date <= ${f.ate}::date`;
+
+    const [total, porAcao, porUsuario, porTabela, porDia] = await Promise.all([
+      sql`SELECT COUNT(*)::int AS qtd FROM audit_logs ${where}`,
+      sql`SELECT action, COUNT(*)::int AS qtd FROM audit_logs ${where} GROUP BY action ORDER BY qtd DESC`,
+      sql`SELECT user_uid, COUNT(*)::int AS qtd FROM audit_logs ${where} GROUP BY user_uid ORDER BY qtd DESC LIMIT 20`,
+      sql`SELECT tabela, COUNT(*)::int AS qtd FROM audit_logs ${where} GROUP BY tabela ORDER BY qtd DESC`,
+      sql`SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS dia, COUNT(*)::int AS qtd FROM audit_logs ${where} GROUP BY 1 ORDER BY 1 DESC LIMIT 30`,
+    ]);
+
+    return res.json({
+      total: total[0].qtd,
+      por_acao: porAcao,
+      por_usuario: porUsuario,
+      por_tabela: porTabela,
+      por_dia: porDia,
+    });
+  } catch (e) {
+    return handleError(res, e, 'audit.js handleAuditResumo');
+  }
+}
