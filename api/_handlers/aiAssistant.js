@@ -878,6 +878,26 @@ const WRITE_TOOL_DECLARATIONS = [
       },
     },
   },
+  {
+    name: 'excluir_lancamento',
+    description: 'Exclui (soft-delete com auditoria) um ou mais lançamentos EM ABERTO (ex: boletos duplicados ou lançados por engano). Apenas administradores, exige confirmação explícita do usuário e bloqueia lançamentos já PAGOS.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        ids: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Lista de UUIDs exatos dos lançamentos a excluir (ideal para apagar vários duplicados de uma vez, até 20).',
+        },
+        id: { type: Type.STRING, description: 'UUID exato de um único lançamento (opcional se usar ids ou fornecedor+valor+vencimento).' },
+        fornecedor: { type: Type.STRING, description: 'Nome do fornecedor (opcional quando não tiver UUID).' },
+        valor: { type: Type.NUMBER, description: 'Valor exato em reais (opcional quando não tiver UUID).' },
+        vencimento: { type: Type.STRING, description: 'Vencimento YYYY-MM-DD (opcional quando não tiver UUID).' },
+        empresa: { type: Type.STRING, description: 'Empresa (opcional quando não tiver UUID).' },
+        motivo: { type: Type.STRING, description: 'Motivo curto da exclusão para registro na auditoria (ex: duplicidade).' },
+      },
+    },
+  },
 ];
 
 // ── Ação Pendente (estado de 1 passo entre mensagens do Telegram) ─────────────
@@ -1054,6 +1074,12 @@ export function hasExplicitUserWriteConfirmation(userMessage, actionType, pendin
     const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok|e da\s+\w+|e do\s+\w+|empresa|conta|vencimento|valor|descricao)\b/.test(norm);
     if (looksLikeQuery && !/\b(pode editar|altera|muda|corrige|coloca|troca|sim)\b/.test(norm)) return false;
     return hasEditVerb;
+  }
+
+  if (actionType === 'excluir') {
+    const hasDeleteVerb = /\b(sim|pode|confirma|confirmado|confirmo|exclui|excluir|apaga|apagar|deleta|deletar|remove|remover|elimina|eliminar|limpa|limpar|tira|tirar|ok)\b/.test(norm);
+    if (looksLikeQuery && !/\b(pode excluir|pode apagar|exclui|apaga|deleta|sim)\b/.test(norm)) return false;
+    return hasDeleteVerb;
   }
 
   // criar_lancamento / criar_recorrencia
@@ -1828,6 +1854,110 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
     return { ok: true, atualizado: updated[0] };
   }
 
+  if (name === 'excluir_lancamento') {
+    if (!isAdmin) return { ok: false, error: 'Apenas administradores podem excluir lançamentos.' };
+    const scopeBase = sql`(uid = ${uid} OR uid IS NULL)`;
+    const scopeSql = sql`${scopeBase} AND deleted_at IS NULL`;
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    const rawIds = [
+      ...(Array.isArray(args.ids) ? args.ids : []),
+      ...(args.id ? [args.id] : []),
+    ]
+      .map((x) => String(x || '').trim())
+      .filter((x) => uuidRe.test(x));
+
+    // Se há ação pendente de exclusão e o usuário apenas confirmou ("sim, pode excluir"), reaproveita os IDs pendentes
+    const pendingIds =
+      rawIds.length === 0 && pendingAction?.action === 'excluir' && Array.isArray(pendingAction.transaction_ids)
+        ? pendingAction.transaction_ids.filter((x) => uuidRe.test(String(x || '')))
+        : [];
+    const uniqueIds = [...new Set([...rawIds, ...pendingIds])].slice(0, 20);
+
+    let targets = [];
+    if (uniqueIds.length > 0) {
+      for (const tid of uniqueIds) {
+        const rows = await safeQuery(
+          sql`SELECT id, fornecedor, descricao, empresa, valor, status, pagamento, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+              FROM transactions WHERE id = ${tid} AND ${scopeSql}`,
+          []
+        );
+        if (rows.length > 0) targets.push(rows[0]);
+      }
+    } else {
+      const found = await locateSingleTransaction({
+        id: args.id,
+        fornecedor: args.fornecedor,
+        valor: args.valor,
+        vencimento: args.vencimento,
+        empresa: args.empresa,
+        onlyOpen: true,
+        scopeSql,
+        scopeBase,
+      });
+      if (found.ambiguous) {
+        return {
+          ok: false,
+          ambiguous: true,
+          error: 'Encontrei mais de 1 lançamento. Passe os UUIDs específicos em `ids` (use buscar_lancamentos para pegar os IDs exatos) ou informe empresa/vencimento.',
+          candidatos: found.candidates,
+        };
+      }
+      if (found.notFound) {
+        return { ok: false, error: 'Lançamento em aberto não encontrado para exclusão.' };
+      }
+      targets = [found.target];
+    }
+
+    if (targets.length === 0) {
+      return { ok: false, error: 'Nenhum lançamento ativo encontrado com os IDs informados.' };
+    }
+
+    const paidTargets = targets.filter((t) => String(t.status || '').toUpperCase() === 'PAGO' || t.pagamento);
+    if (paidTargets.length > 0) {
+      return {
+        ok: false,
+        error: 'Exclusão bloqueada: um ou mais lançamentos já estão PAGOS. Estorne a baixa primeiro (estornar_baixa) se realmente precisar excluir.',
+        pagos: paidTargets,
+      };
+    }
+
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'excluir', pendingAction)) {
+      await savePendingAction(chatId, {
+        action: 'excluir',
+        transaction_ids: targets.map((t) => t.id),
+        qtd: targets.length,
+      });
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'BLOQUEADO: NADA FOI EXCLUÍDO DO BANCO. Liste exatamente os lançamentos que serão removidos e peça confirmação explícita do usuário ("sim, pode excluir").',
+        alvos: targets,
+      };
+    }
+
+    const motivo = String(args.motivo || 'Exclusão solicitada via Assistente IA').trim().slice(0, 200);
+    const deleted = [];
+    for (const t of targets) {
+      const resDel = await sql`
+        UPDATE transactions
+        SET deleted_at = NOW(), updated_at = NOW(), updated_by = ${uid}
+        WHERE id = ${t.id} AND deleted_at IS NULL
+        RETURNING id, fornecedor, descricao, empresa, valor, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento`;
+      if (resDel.length > 0) {
+        deleted.push(resDel[0]);
+        await safeQuery(sql`
+          INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+          VALUES (${uid}, 'AI_DELETE', 'transactions', ${String(t.id)}, ${JSON.stringify(t)}, ${JSON.stringify({ deleted: true, motivo })})
+        `, []);
+      }
+    }
+
+    await clearPendingAction(chatId);
+    invalidateSnapshotCache(uid);
+    return { ok: true, qtd_excluidos: deleted.length, excluidos: deleted };
+  }
+
   return { ok: false, error: `Ferramenta desconhecida: ${name}` };
 }
 
@@ -2045,7 +2175,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '5. ANÁLISES E TOTAIS: `buscar_lancamentos` já retorna `resumo` (total, receitas, despesas, pago, em aberto), `por_empresa`, `por_conta` (por categoria/conta contábil) e `por_mes` (evolução mensal). Use esses campos para rankings, "quanto gastei por categoria", "como evoluiu mês a mês" e comparações — não invente totais somando de cabeça itens da lista quando o campo agregado existe. Para comparativo entre meses/empresas e DRE use `comparar_periodos_dre`. Você pode chamar mais de uma ferramenta na mesma resposta quando precisar de dados diferentes (ex: total por categoria + lista de vencidos).',
     '6. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '7. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '8. BAIXA, LANÇAMENTO, EDIÇÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa ou editar um lançamento — use `editar_lancamento`! Para trocar a empresa de um lançamento, use `editar_lancamento` com `nova_empresa` — NUNCA exclua e recrie o lançamento. Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Ao localizar um lançamento para baixar/editar/estornar, passe SEMPRE `fornecedor` + `valor` + `vencimento` juntos quando houver vários títulos do mesmo fornecedor (ex: 3 boletos Hapvida) — e se a ferramenta retornar `candidatos`, mostre cada candidato com EMPRESA e VENCIMENTO e pergunte qual, em vez de chutar. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. NUNCA afirme que um lançamento "foi excluído" por conta própria: só afirme exclusão se a ferramenta retornar `soft_deleted: true`; se retornar `notFound`, diga apenas que não localizou e peça fornecedor, valor e vencimento. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
+    '8. BAIXA, LANÇAMENTO, EDIÇÃO, EXCLUSÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!), EXCLUIR lançamentos em aberto (`excluir_lancamento` — exclusão lógica segura com auditoria, ideal para remover duplicidades; aceita vários UUIDs de uma vez em `ids`, mas exige confirmação explícita e bloqueia títulos já PAGOS) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa, editar ou excluir um lançamento em aberto! Para trocar a empresa de um lançamento, use `editar_lancamento` com `nova_empresa` — NUNCA exclua e recrie o lançamento. Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Ao localizar um lançamento para baixar/editar/estornar, passe SEMPRE `fornecedor` + `valor` + `vencimento` juntos quando houver vários títulos do mesmo fornecedor (ex: 3 boletos Hapvida) — e se a ferramenta retornar `candidatos`, mostre cada candidato com EMPRESA e VENCIMENTO e pergunte qual, em vez de chutar. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. NUNCA afirme que um lançamento "foi excluído" por conta própria: só afirme exclusão se a ferramenta retornar `soft_deleted: true` ou `excluir_lancamento` retornar `ok: true`; se retornar `notFound`, diga apenas que não localizou e peça fornecedor, valor e vencimento. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!", "✅ Excluído!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
     '9. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
@@ -2074,7 +2204,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     ...READ_TOOL_DECLARATIONS,
     ...WRITE_TOOL_DECLARATIONS.filter((fn) => {
       if (role === 'consulta') return false;
-      if (fn.name === 'criar_conta_contabil' || fn.name === 'criar_centro_custo') return isAdmin;
+      if (fn.name === 'criar_conta_contabil' || fn.name === 'criar_centro_custo' || fn.name === 'excluir_lancamento') return isAdmin;
       return true;
     }),
   ];
