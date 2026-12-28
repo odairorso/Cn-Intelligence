@@ -202,16 +202,31 @@ export function parseCriarLancamentoInput(body = {}) {
 }
 
 // Resolve a empresa contra as existentes (sem fantasma, sem padrão silencioso).
+// Escolhe a GRAFIA MAIS USADA (canônica) de cada empresa — ex.: "cn"/"CN"/"Cn" → "CN".
 async function resolveMuseEmpresa(term, uid) {
   const raw = String(term || '').trim();
   if (!raw) return null;
-  const rows = await sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`;
-  const empresas = rows.map((r) => r.empresa);
-  if (empresas.length === 0) return null;
+  const rows = await sql`
+    SELECT TRIM(empresa) AS empresa, COUNT(*)::int AS qtd
+    FROM transactions
+    WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != ''
+    GROUP BY TRIM(empresa)
+    ORDER BY qtd DESC, empresa ASC
+  `;
+  if (rows.length === 0) return null;
   const target = normKey(raw);
-  const exact = empresas.find((e) => normKey(e) === target);
+
+  // Primeira ocorrência por chave normalizada = variante mais usada (canônica).
+  const canonico = new Map();
+  for (const r of rows) {
+    const k = normKey(r.empresa);
+    if (!canonico.has(k)) canonico.set(k, r.empresa);
+  }
+
+  const exact = canonico.get(target);
   if (exact) return exact;
-  const contains = empresas.filter((e) => normKey(e).includes(target) || target.includes(normKey(e)));
+
+  const contains = [...canonico.values()].filter((e) => normKey(e).includes(target) || target.includes(normKey(e)));
   if (contains.length === 1) return contains[0];
   return null;
 }
@@ -270,15 +285,21 @@ export async function handleMuseCriarLancamento(req, res) {
       contaContabilId = cc.id;
     }
 
-    // 3. Duplicidade: mesmo fornecedor + valor + vencimento → recusa.
+    // 3. Duplicidade: fornecedor + valor + vencimento + (descrição ou nº do boleto).
+    //    Inclui a descrição/nº do boleto para endereços diferentes não se bloquearem.
     const dupe = await sql`
       SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor,
-             status, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+             status, numero_boleto, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
       FROM transactions
       WHERE uid = ${uid} AND deleted_at IS NULL
         AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor}))
         AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2)
         AND vencimento = ${d.vencimento}
+        AND (
+          (${d.numeroBoleto} IS NOT NULL AND numero_boleto = ${d.numeroBoleto})
+          OR
+          (${d.numeroBoleto} IS NULL AND lower(immutable_unaccent(coalesce(descricao, ''))) = lower(immutable_unaccent(${d.descricao})))
+        )
       LIMIT 1
     `;
     if (dupe.length > 0) {
