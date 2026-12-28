@@ -81,6 +81,28 @@ export default async function handler(req, res) {
 
   const { route, id } = req.query;
 
+  // ── API somente leitura do Muse (token próprio MUSE_API_TOKEN) ─────────────
+  if (route === 'muse-lancamentos' || route === 'muse-saldos' || route === 'muse-contas-contabeis') {
+    const museToken = process.env.MUSE_API_TOKEN;
+    if (!museToken) {
+      return res.status(503).json({ error: 'Muse API desabilitada (MUSE_API_TOKEN não configurado).' });
+    }
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken = req.headers['x-muse-token'] ? String(req.headers['x-muse-token']).trim() : '';
+    const provided = bearer || headerToken;
+    if (!provided || !safeEqual(provided, museToken)) {
+      await logSecurity(req, res, 'Muse API: token inválido ou ausente');
+      return res.status(401).json({ error: 'Token Muse inválido ou ausente.' });
+    }
+    if (req.method !== 'GET') {
+      return res.status(405).json({ error: 'Muse API é somente leitura (apenas GET).' });
+    }
+    // Contexto de leitura do tenant canônico; nunca confia em uid vindo do request.
+    req.authUid = process.env.APP_UID || 'odair';
+    req.authRole = 'consulta';
+  }
+
   // ── Rate Limit para rotas de autenticação (anti-brute-force) ──
   const isAuthRoute = route === 'login' || route === 'auth-login' || route === 'auth-register' || route === 'auth-google' || route === 'auth-google-register';
   if (isAuthRoute) {
@@ -321,7 +343,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis']);
   if (!publicRoutes.has(route)) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -396,6 +418,9 @@ export default async function handler(req, res) {
         case 'recorrencias-gerar': { const m = await import('./_handlers/recorrencias.js'); return m.handleGerarRecorrencias(req, res); }
         case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
         case 'ai-assistant': { const m = await import('./_handlers/aiAssistant.js'); return m.handleAiAssistant(req, res); }
+        case 'muse-lancamentos': { const m = await import('./_handlers/muse.js'); return m.handleMuseLancamentos(req, res); }
+        case 'muse-saldos': { const m = await import('./_handlers/muse.js'); return m.handleMuseSaldos(req, res); }
+        case 'muse-contas-contabeis': { const m = await import('./_handlers/muse.js'); return m.handleMuseContasContabeis(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
