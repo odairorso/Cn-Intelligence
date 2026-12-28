@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidMuseToken, buildFilters } from '../api/_handlers/muse.js';
+import { isValidMuseToken, buildFilters, parseCriarLancamentoInput } from '../api/_handlers/muse.js';
 
 test('isValidMuseToken valida token, rejeita errado/vazio e desabilita sem env', () => {
   process.env.MUSE_API_TOKEN = 'muse-token-teste-123';
@@ -53,4 +53,32 @@ test('buildFilters normaliza filtros de lançamentos', () => {
   // Datas em formato inválido são ignoradas (não viram filtro)
   assert.equal(buildFilters({ vencimento_inicio: '01/01/2027' }).vencInicio, null);
   assert.equal(buildFilters({ vencimento_fim: 'amanha' }).vencFim, null);
+});
+
+test('parseCriarLancamentoInput valida o corpo da criação de lançamento', () => {
+  const ok = parseCriarLancamentoInput({
+    fornecedor: 'Hapvida',
+    descricao: 'Plano de saúde',
+    empresa: 'CN',
+    valor: 100.5,
+    vencimento: '2027-01-15',
+    conta_contabil: '3.2',
+    numero_boleto: '12345',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.fornecedor, 'Hapvida');
+  assert.equal(ok.data.valor, 100.5);
+  assert.equal(ok.data.vencimento, '2027-01-15');
+  assert.equal(ok.data.contaContabil, '3.2');
+  assert.equal(ok.data.numeroBoleto, '12345');
+
+  // Arredonda o valor para 2 casas
+  assert.equal(parseCriarLancamentoInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: 10.999, vencimento: '2027-01-15' }).data.valor, 11);
+
+  // Inválidos
+  assert.equal(parseCriarLancamentoInput({}).ok, false);
+  assert.equal(parseCriarLancamentoInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: 0, vencimento: '2027-01-15' }).ok, false);
+  assert.equal(parseCriarLancamentoInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: -10, vencimento: '2027-01-15' }).ok, false);
+  assert.equal(parseCriarLancamentoInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: 10, vencimento: '15/01/2027' }).ok, false);
+  assert.equal(parseCriarLancamentoInput({ fornecedor: 'X', descricao: 'D', valor: 10, vencimento: '2027-01-15' }).ok, false); // sem empresa
 });

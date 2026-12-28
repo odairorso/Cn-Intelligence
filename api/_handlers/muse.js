@@ -161,3 +161,153 @@ export async function handleMuseContasContabeis(req, res) {
     return res.status(500).json({ error: 'Erro ao consultar contas contábeis.' });
   }
 }
+
+// ─── Escrita: criar lançamento (boleto) ──────────────────────────────────────
+
+const normKey = (s) => String(s || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+// Valida/normaliza o corpo da requisição de criação. Pura (testável).
+export function parseCriarLancamentoInput(body = {}) {
+  const fornecedor = String(body.fornecedor || '').trim();
+  const descricao = String(body.descricao || '').trim();
+  const empresa = String(body.empresa || '').trim();
+  const valor = Number(body.valor);
+  const vencimento = String(body.vencimento || '').trim();
+  const contaContabil = body.conta_contabil ?? body.conta_contabil_id;
+  const numeroBoleto = String(body.numero_boleto || '').trim();
+
+  const errors = [];
+  if (!fornecedor) errors.push('fornecedor é obrigatório');
+  if (!descricao) errors.push('descrição é obrigatória');
+  if (!empresa) errors.push('empresa é obrigatória');
+  if (!Number.isFinite(valor) || valor <= 0) errors.push('valor deve ser um número positivo');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) errors.push('vencimento deve estar no formato YYYY-MM-DD');
+
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return {
+    ok: true,
+    data: {
+      fornecedor,
+      descricao,
+      empresa,
+      valor: Math.round(valor * 100) / 100,
+      vencimento,
+      contaContabil: (contaContabil !== undefined && contaContabil !== null && contaContabil !== '') ? String(contaContabil).trim() : null,
+      numeroBoleto: numeroBoleto || null,
+    },
+  };
+}
+
+// Resolve a empresa contra as existentes (sem fantasma, sem padrão silencioso).
+async function resolveMuseEmpresa(term, uid) {
+  const raw = String(term || '').trim();
+  if (!raw) return null;
+  const rows = await sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`;
+  const empresas = rows.map((r) => r.empresa);
+  if (empresas.length === 0) return null;
+  const target = normKey(raw);
+  const exact = empresas.find((e) => normKey(e) === target);
+  if (exact) return exact;
+  const contains = empresas.filter((e) => normKey(e).includes(target) || target.includes(normKey(e)));
+  if (contains.length === 1) return contains[0];
+  return null;
+}
+
+// Resolve a conta contábil por id, código ("3.2") ou nome ("Aluguel").
+async function resolveMuseContaContabil(term) {
+  const raw = String(term ?? '').trim();
+  if (!raw) return null;
+  const asNum = Number(raw);
+  if (Number.isInteger(asNum) && asNum > 0) {
+    const byId = await sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE id = ${asNum}`;
+    if (byId.length > 0) return byId[0];
+  }
+  const contas = await sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE ativo = true ORDER BY codigo ASC`;
+  if (contas.length === 0) return null;
+  const target = normKey(raw);
+  const byCode = contas.find((c) => normKey(c.codigo) === target);
+  if (byCode) return byCode;
+  const byName = contas.find((c) => normKey(c.nome) === target);
+  if (byName) return byName;
+  const byContains = contas.filter((c) => normKey(c.nome).includes(target) || target.includes(normKey(c.nome)));
+  if (byContains.length === 1) return byContains[0];
+  return null;
+}
+
+// POST /api?route=muse-criar-lancamento
+// Corpo JSON: { fornecedor, descricao, empresa, valor, vencimento, conta_contabil?, numero_boleto? }
+export async function handleMuseCriarLancamento(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseCriarLancamentoInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // 1. Empresa: valida contra as existentes (nada de fantasma, nada de padrão).
+    const empresa = await resolveMuseEmpresa(d.empresa, uid);
+    if (!empresa) {
+      const existentes = await sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`;
+      const lista = existentes.map((r) => r.empresa).filter(Boolean);
+      return res.status(400).json({
+        error: 'Empresa não reconhecida. Use uma empresa já existente.',
+        empresa_informada: d.empresa,
+        empresas_existentes: lista,
+      });
+    }
+
+    // 2. Conta contábil: resolve no servidor (código ou nome).
+    let contaContabilId = null;
+    if (d.contaContabil) {
+      const cc = await resolveMuseContaContabil(d.contaContabil);
+      if (!cc) {
+        return res.status(400).json({ error: 'Conta contábil não encontrada (informe o código ou o nome exato).', conta_informada: d.contaContabil });
+      }
+      contaContabilId = cc.id;
+    }
+
+    // 3. Duplicidade: mesmo fornecedor + valor + vencimento → recusa.
+    const dupe = await sql`
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor,
+             status, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+      FROM transactions
+      WHERE uid = ${uid} AND deleted_at IS NULL
+        AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor}))
+        AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2)
+        AND vencimento = ${d.vencimento}
+      LIMIT 1
+    `;
+    if (dupe.length > 0) {
+      return res.status(409).json({
+        error: 'Já existe um lançamento com o mesmo fornecedor, valor e vencimento.',
+        existente: dupe[0],
+      });
+    }
+
+    // 4. Grava (marcando que foi o Muse) e registra auditoria.
+    const rows = await sql`
+      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, conta_contabil_id, numero_boleto, created_by)
+      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ROUND(${d.valor}::numeric, 2), 'PENDENTE', 'DESPESA', ${contaContabilId}, ${d.numeroBoleto}, 'muse')
+      RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, tipo, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+    `;
+    const criado = rows[0];
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_CREATE', 'transactions', ${String(criado.id)}, NULL, ${JSON.stringify(criado)})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-criar-lancamento] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(201).json({ ok: true, lancamento: criado });
+  } catch (e) {
+    console.error('[muse-criar-lancamento] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao criar lançamento.' });
+  }
+}

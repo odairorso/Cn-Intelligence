@@ -81,8 +81,10 @@ export default async function handler(req, res) {
 
   const { route, id } = req.query;
 
-  // ── API somente leitura do Muse (token próprio MUSE_API_TOKEN) ─────────────
-  if (route === 'muse-lancamentos' || route === 'muse-saldos' || route === 'muse-contas-contabeis') {
+  // ── API do Muse (token próprio MUSE_API_TOKEN) ─────────────────────────────
+  const museWriteRoutes = new Set(['muse-criar-lancamento']);
+  const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis']);
+  if (museReadRoutes.has(route) || museWriteRoutes.has(route)) {
     const museToken = process.env.MUSE_API_TOKEN;
     if (!museToken) {
       return res.status(503).json({ error: 'Muse API desabilitada (MUSE_API_TOKEN não configurado).' });
@@ -95,12 +97,16 @@ export default async function handler(req, res) {
       await logSecurity(req, res, 'Muse API: token inválido ou ausente');
       return res.status(401).json({ error: 'Token Muse inválido ou ausente.' });
     }
-    if (req.method !== 'GET') {
-      return res.status(405).json({ error: 'Muse API é somente leitura (apenas GET).' });
+    if (museWriteRoutes.has(route)) {
+      if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'Rota de escrita do Muse aceita apenas POST.' });
+      }
+    } else if (req.method !== 'GET') {
+      return res.status(405).json({ error: 'Rota de leitura do Muse aceita apenas GET.' });
     }
-    // Contexto de leitura do tenant canônico; nunca confia em uid vindo do request.
+    // Contexto do tenant canônico; nunca confia em uid vindo do request.
     req.authUid = process.env.APP_UID || 'odair';
-    req.authRole = 'consulta';
+    req.authRole = museWriteRoutes.has(route) ? 'admin' : 'consulta';
   }
 
   // ── Rate Limit para rotas de autenticação (anti-brute-force) ──
@@ -343,7 +349,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento']);
   if (!publicRoutes.has(route)) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -421,6 +427,7 @@ export default async function handler(req, res) {
         case 'muse-lancamentos': { const m = await import('./_handlers/muse.js'); return m.handleMuseLancamentos(req, res); }
         case 'muse-saldos': { const m = await import('./_handlers/muse.js'); return m.handleMuseSaldos(req, res); }
         case 'muse-contas-contabeis': { const m = await import('./_handlers/muse.js'); return m.handleMuseContasContabeis(req, res); }
+        case 'muse-criar-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarLancamento(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
