@@ -1077,9 +1077,10 @@ export function hasExplicitUserWriteConfirmation(userMessage, actionType, pendin
   }
 
   if (actionType === 'excluir') {
-    const hasDeleteVerb = /\b(sim|pode|confirma|confirmado|confirmo|exclui|excluir|apaga|apagar|deleta|deletar|remove|remover|elimina|eliminar|limpa|limpar|tira|tirar|ok)\b/.test(norm);
+    const hasDeleteVerb = /\b(exclui|excluir|apaga|apagar|deleta|deletar|remove|remover|elimina|eliminar)\b/.test(norm);
+    const hasPendingConfirm = Boolean(pendingAction?.action === 'excluir') && /\b(sim|pode|confirma|confirmado|confirmo|ok)\b/.test(norm);
     if (looksLikeQuery && !/\b(pode excluir|pode apagar|exclui|apaga|deleta|sim)\b/.test(norm)) return false;
-    return hasDeleteVerb;
+    return hasDeleteVerb || hasPendingConfirm;
   }
 
   // criar_lancamento / criar_recorrencia
@@ -1885,6 +1886,14 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
         if (rows.length > 0) targets.push(rows[0]);
       }
     } else {
+      const hasFornecedor = Boolean(String(args.fornecedor || '').trim());
+      const hasValor = args.valor !== undefined && args.valor !== null && args.valor !== '' && Number.isFinite(Number(args.valor)) && Number(args.valor) > 0;
+      if (!hasFornecedor || !hasValor) {
+        return {
+          ok: false,
+          error: 'Exclusão bloqueada por segurança: informe os UUIDs exatos em `ids` (obtidos via buscar_lancamentos) OU informe `fornecedor` + `valor` juntos.',
+        };
+      }
       const found = await locateSingleTransaction({
         id: args.id,
         fornecedor: args.fornecedor,

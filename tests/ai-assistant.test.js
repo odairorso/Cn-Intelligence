@@ -45,6 +45,9 @@ test('hasExplicitUserWriteConfirmation bloqueia perguntas/cobranças e libera co
   assert.equal(hasExplicitUserWriteConfirmation('altera o valor para 500', 'editar'), true);
   assert.equal(hasExplicitUserWriteConfirmation('esse ai e da facems empresa', 'editar'), true);
   assert.equal(hasExplicitUserWriteConfirmation('quais estão duplicados?', 'excluir'), false);
+  assert.equal(hasExplicitUserWriteConfirmation('tenta agora', 'excluir'), false);
+  assert.equal(hasExplicitUserWriteConfirmation('sim', 'excluir'), false);
+  assert.equal(hasExplicitUserWriteConfirmation('sim', 'excluir', { action: 'excluir', transaction_ids: ['abc'] }), true);
   assert.equal(hasExplicitUserWriteConfirmation('sim, pode excluir os duplicados', 'excluir'), true);
   assert.equal(hasExplicitUserWriteConfirmation('apaga esses 5 do simples nacional', 'excluir'), true);
 });
