@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { sql } from '../_db.js';
 import { handleError } from '../_utils.js';
+import { resolveEmpresa as _resolveEmpresa, resolveContaContabil as _resolveContaContabil } from '../_resolvers.js';
 
 const fmtBRL = (n) =>
   Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -1096,43 +1097,13 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
   const chatId = String(ctx?.chatId || '').trim();
   const pendingAction = ctx?.pendingAction || null;
 
-  // ── Resolução de Conta Contábil: aceita id (número), código ("3.2") ou nome ("Aluguel") ──
+  // ── Resolução de Conta Contábil / Empresa — compartilhada com o Muse (api/_resolvers.js) ──
   const resolveContaContabil = async (term) => {
-    const raw = String(term ?? '').trim();
-    if (!raw) return null;
-    const asNum = Number(raw);
-    if (Number.isInteger(asNum) && asNum > 0) {
-      const byId = await safeQuery(sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE id = ${asNum}`, []);
-      if (byId.length > 0) return byId[0];
-    }
-    const contas = await safeQuery(sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE ativo = true ORDER BY codigo ASC`, []);
-    if (contas.length === 0) return null;
-    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const target = norm(raw);
-    const byCode = contas.find((c) => norm(c.codigo) === target);
-    if (byCode) return byCode;
-    const byName = contas.find((c) => norm(c.nome) === target);
-    if (byName) return byName;
-    const byContains = contas.filter((c) => norm(c.nome).includes(target) || target.includes(norm(c.nome)));
-    if (byContains.length === 1) return byContains[0];
-    return null;
+    try { return await _resolveContaContabil(term); } catch { return null; }
   };
-
-  // ── Resolução de Empresa: casa o que o usuário/modelo disse com o valor canônico existente ──
   const resolveEmpresa = async (term) => {
-    const raw = String(term ?? '').trim();
-    if (!raw) return null;
     const scopeBase = isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`;
-    const rows = await safeQuery(sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE ${scopeBase} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`, []);
-    const empresas = rows.map((r) => r.empresa);
-    if (empresas.length === 0) return null;
-    const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const target = norm(raw);
-    const exact = empresas.find((e) => norm(e) === target);
-    if (exact) return exact;
-    const contains = empresas.filter((e) => norm(e).includes(target) || target.includes(norm(e)));
-    if (contains.length === 1) return contains[0];
-    return null;
+    try { return await _resolveEmpresa(term, scopeBase); } catch { return null; }
   };
 
   // ── Localização robusta de lançamento: id OU fornecedor+valor+vencimento, em TODAS as

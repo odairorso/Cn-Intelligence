@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { sql } from '../_db.js';
 import { safeEqual } from '../_utils.js';
+import { resolveEmpresa, resolveContaContabil } from '../_resolvers.js';
 
 // Valida o token do Muse (timing-safe). Retorna false se a API estiver desabilitada
 // (MUSE_API_TOKEN ausente), se o token for vazio ou se não bater.
@@ -164,10 +165,6 @@ export async function handleMuseContasContabeis(req, res) {
 
 // ─── Escrita: criar lançamento (boleto) ──────────────────────────────────────
 
-const normKey = (s) => String(s || '')
-  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .toUpperCase().replace(/[^A-Z0-9]/g, '');
-
 // Valida/normaliza o corpo da requisição de criação. Pura (testável).
 export function parseCriarLancamentoInput(body = {}) {
   const fornecedor = String(body.fornecedor || '').trim();
@@ -201,57 +198,6 @@ export function parseCriarLancamentoInput(body = {}) {
   };
 }
 
-// Resolve a empresa contra as existentes (sem fantasma, sem padrão silencioso).
-// Escolhe a GRAFIA MAIS USADA (canônica) de cada empresa — ex.: "cn"/"CN"/"Cn" → "CN".
-async function resolveMuseEmpresa(term, uid) {
-  const raw = String(term || '').trim();
-  if (!raw) return null;
-  const rows = await sql`
-    SELECT TRIM(empresa) AS empresa, COUNT(*)::int AS qtd
-    FROM transactions
-    WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != ''
-    GROUP BY TRIM(empresa)
-    ORDER BY qtd DESC, empresa ASC
-  `;
-  if (rows.length === 0) return null;
-  const target = normKey(raw);
-
-  // Primeira ocorrência por chave normalizada = variante mais usada (canônica).
-  const canonico = new Map();
-  for (const r of rows) {
-    const k = normKey(r.empresa);
-    if (!canonico.has(k)) canonico.set(k, r.empresa);
-  }
-
-  const exact = canonico.get(target);
-  if (exact) return exact;
-
-  const contains = [...canonico.values()].filter((e) => normKey(e).includes(target) || target.includes(normKey(e)));
-  if (contains.length === 1) return contains[0];
-  return null;
-}
-
-// Resolve a conta contábil por id, código ("3.2") ou nome ("Aluguel").
-async function resolveMuseContaContabil(term) {
-  const raw = String(term ?? '').trim();
-  if (!raw) return null;
-  const asNum = Number(raw);
-  if (Number.isInteger(asNum) && asNum > 0) {
-    const byId = await sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE id = ${asNum}`;
-    if (byId.length > 0) return byId[0];
-  }
-  const contas = await sql`SELECT id, codigo, nome, tipo FROM contas_contabeis WHERE ativo = true ORDER BY codigo ASC`;
-  if (contas.length === 0) return null;
-  const target = normKey(raw);
-  const byCode = contas.find((c) => normKey(c.codigo) === target);
-  if (byCode) return byCode;
-  const byName = contas.find((c) => normKey(c.nome) === target);
-  if (byName) return byName;
-  const byContains = contas.filter((c) => normKey(c.nome).includes(target) || target.includes(normKey(c.nome)));
-  if (byContains.length === 1) return byContains[0];
-  return null;
-}
-
 // POST /api?route=muse-criar-lancamento
 // Corpo JSON: { fornecedor, descricao, empresa, valor, vencimento, conta_contabil?, numero_boleto? }
 export async function handleMuseCriarLancamento(req, res) {
@@ -264,7 +210,7 @@ export async function handleMuseCriarLancamento(req, res) {
 
   try {
     // 1. Empresa: valida contra as existentes (nada de fantasma, nada de padrão).
-    const empresa = await resolveMuseEmpresa(d.empresa, uid);
+    const empresa = await resolveEmpresa(d.empresa, sql`uid = ${uid}`);
     if (!empresa) {
       const existentes = await sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`;
       const lista = existentes.map((r) => r.empresa).filter(Boolean);
@@ -278,7 +224,7 @@ export async function handleMuseCriarLancamento(req, res) {
     // 2. Conta contábil: resolve no servidor (código ou nome).
     let contaContabilId = null;
     if (d.contaContabil) {
-      const cc = await resolveMuseContaContabil(d.contaContabil);
+      const cc = await resolveContaContabil(d.contaContabil);
       if (!cc) {
         return res.status(400).json({ error: 'Conta contábil não encontrada (informe o código ou o nome exato).', conta_informada: d.contaContabil });
       }
