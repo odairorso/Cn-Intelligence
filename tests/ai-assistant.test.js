@@ -37,8 +37,10 @@ test('hasExplicitUserWriteConfirmation bloqueia perguntas/cobranças e libera co
   assert.equal(hasExplicitUserWriteConfirmation('SIM CONTA SICREDI DATA DO DIA 16', 'baixa'), true);
   assert.equal(hasExplicitUserWriteConfirmation('pode baixar no BB FACEMS hoje', 'baixa'), true);
   assert.equal(hasExplicitUserWriteConfirmation('sim, pode lançar como pendente', 'criar'), true);
+  assert.equal(hasExplicitUserWriteConfirmation('Mais esse', 'criar'), true);
   assert.equal(hasExplicitUserWriteConfirmation('estorna esse pagamento', 'estornar'), true);
   assert.equal(hasExplicitUserWriteConfirmation('altera o valor para 500', 'editar'), true);
+  assert.equal(hasExplicitUserWriteConfirmation('esse ai e da facems empresa', 'editar'), true);
 });
 
 test('splitTelegramChunks divide respostas longas sem perder conteúdo', () => {

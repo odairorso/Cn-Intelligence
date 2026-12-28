@@ -893,13 +893,13 @@ export function hasExplicitUserWriteConfirmation(userMessage, actionType) {
   }
 
   if (actionType === 'editar') {
-    const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok)\b/.test(norm);
-    if (looksLikeQuery && !/\b(pode editar|altera|muda|corrige|coloca|sim)\b/.test(norm)) return false;
+    const hasEditVerb = /\b(sim|pode|confirma|edita|editar|altera|alterar|muda|mudar|atualiza|atualizar|corrige|corrigir|coloca|colocar|troca|trocar|ok|e da\s+\w+|e do\s+\w+|empresa)\b/.test(norm);
+    if (looksLikeQuery && !/\b(pode editar|altera|muda|corrige|coloca|troca|sim)\b/.test(norm)) return false;
     return hasEditVerb;
   }
 
   // criar_lancamento
-  const hasCreateVerb = /\b(sim|pode|confirma|confirmado|confirmo|lanca|lancar|cria|criar|cadastra|cadastrar|registra|registrar|salva|salvar|ok|beleza)\b/.test(norm);
+  const hasCreateVerb = /\b(sim|pode|confirma|confirmado|confirmo|lanca|lancar|cria|criar|cadastra|cadastrar|registra|registrar|salva|salvar|ok|beleza|mais esse|mais este|mais um|esse tambem|este tambem)\b/.test(norm);
   if (looksLikeQuery && !/\b(pode lancar|lanca|pode criar|sim)\b/.test(norm)) return false;
   return hasCreateVerb;
 }
@@ -1333,7 +1333,7 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '') {
       return {
         ok: false,
         blocked_by_guard: true,
-        error: 'Ação bloqueada por segurança: o usuário NÃO confirmou a criação do lançamento na mensagem atual. Peça confirmação antes de lançar.',
+        error: 'BLOQUEADO: NADA FOI GRAVADO NO BANCO. O usuário não confirmou explicitamente o lançamento nesta mensagem. PROIBIDO dizer "Lançado" ou "Criado": mostre os dados extraídos e peça confirmação.',
       };
     }
     const tipo = String(args.tipo || '').toUpperCase() === 'RECEITA' ? 'RECEITA' : 'DESPESA';
@@ -1784,7 +1784,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '5. ANÁLISES E TOTAIS: `buscar_lancamentos` já retorna `resumo` (total, receitas, despesas, pago, em aberto), `por_empresa`, `por_conta` (por categoria/conta contábil) e `por_mes` (evolução mensal). Use esses campos para rankings, "quanto gastei por categoria", "como evoluiu mês a mês" e comparações — não invente totais somando de cabeça itens da lista quando o campo agregado existe. Para comparativo entre meses/empresas e DRE use `comparar_periodos_dre`. Você pode chamar mais de uma ferramenta na mesma resposta quando precisar de dados diferentes (ex: total por categoria + lista de vencidos).',
     '6. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '7. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '8. BAIXA E LANÇAMENTO DE BOLETOS/RECEBIMENTOS: você TEM ferramentas reais para dar baixa (`baixar_lancamento`) e lançar novos recebimentos/pagamentos (`criar_lancamento`). Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento` (mesmo sem ter o `id` UUID no histórico, a ferramenta localiza automaticamente o título em aberto!). Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. Se a ferramenta bloquear por falta de confirmação, explique em 1 frase e peça confirmação objetiva antes de tentar de novo.',
+    '8. BAIXA, LANÇAMENTO, EDIÇÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa ou editar um lançamento — use `editar_lancamento`! Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
     '9. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
