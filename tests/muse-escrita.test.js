@@ -56,12 +56,14 @@ test('parseEditarInput valida entrada de edição', () => {
 
 test('parseTransferenciaInput valida entrada de transferência', () => {
   const r = parseTransferenciaInput({
-    banco_origem: 'BB', banco_destino: 'CAIXA', valor: 500.75, data_transferencia: '2027-01-20', descricao: 'T entre bancos',
+    banco_origem: 'BB', banco_destino: 'CAIXA', empresa_origem: 'CN', empresa_destino: 'FACEMS', valor: 500.75, data_transferencia: '2027-01-20', descricao: 'T entre bancos',
     confirmacao: true, codigo_confirmacao: 'abc'
   });
   assert.equal(r.ok, true);
   assert.equal(r.data.bancoOrigem, 'BB');
   assert.equal(r.data.bancoDestino, 'CAIXA');
+  assert.equal(r.data.empresaOrigem, 'CN');
+  assert.equal(r.data.empresaDestino, 'FACEMS');
   assert.equal(r.data.valor, 500.75);
   assert.equal(r.data.confirmacao, true);
 
@@ -71,6 +73,10 @@ test('parseTransferenciaInput valida entrada de transferência', () => {
   assert.equal(parseTransferenciaInput({ banco_origem: 'BB', banco_destino: 'CAIXA', valor: -5, data_transferencia: '2027-01-20' }).ok, false);
   // Inválido: data errada
   assert.equal(parseTransferenciaInput({ banco_origem: 'BB', banco_destino: 'CAIXA', valor: 10, data_transferencia: '20/01/2027' }).ok, false);
+  // Inválido: empresa_origem ausente
+  assert.equal(parseTransferenciaInput({ banco_origem: 'BB', banco_destino: 'CAIXA', valor: 10, data_transferencia: '2027-01-20' }).ok, false);
+  // Inválido: empresas iguais
+  assert.equal(parseTransferenciaInput({ banco_origem: 'BB', banco_destino: 'CAIXA', empresa_origem: 'CN', empresa_destino: 'CN', valor: 10, data_transferencia: '2027-01-20' }).ok, false);
 });
 
 test('parseCriarReceitaInput valida entrada de criação de receita', () => {

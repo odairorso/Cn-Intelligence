@@ -538,6 +538,8 @@ export async function handleMuseEditarLancamento(req, res) {
 export function parseTransferenciaInput(body = {}) {
   const bancoOrigem = String(body.banco_origem || '').trim() || null;
   const bancoDestino = String(body.banco_destino || '').trim() || null;
+  const empresaOrigem = String(body.empresa_origem || '').trim() || null;
+  const empresaDestino = String(body.empresa_destino || '').trim() || null;
   const valor = body.valor !== undefined ? Number(body.valor) : null;
   const dataTransferencia = body.data_transferencia && String(body.data_transferencia).trim() || null;
   const descricao = String(body.descricao || 'Transferência entre bancos').trim() || null;
@@ -547,12 +549,15 @@ export function parseTransferenciaInput(body = {}) {
   const errors = [];
   if (!bancoOrigem) errors.push('banco_origem é obrigatório');
   if (!bancoDestino) errors.push('banco_destino é obrigatório');
+  if (!empresaOrigem) errors.push('empresa_origem é obrigatório');
+  if (!empresaDestino) errors.push('empresa_destino é obrigatório');
   if (bancoOrigem === bancoDestino) errors.push('banco_origem e banco_destino devem ser diferentes');
+  if (empresaOrigem === empresaDestino) errors.push('empresa_origem e empresa_destino devem ser diferentes');
   if (!Number.isFinite(valor) || valor <= 0) errors.push('valor deve ser um número positivo');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dataTransferencia || '')) errors.push('data_transferencia deve estar no formato YYYY-MM-DD');
   if (errors.length > 0) return { ok: false, error: errors.join('; ') };
 
-  return { ok: true, data: { bancoOrigem, bancoDestino, valor: Math.round(valor * 100) / 100, dataTransferencia, descricao, confirmacao, codigoConfirmacao } };
+  return { ok: true, data: { bancoOrigem, bancoDestino, empresaOrigem, empresaDestino, valor: Math.round(valor * 100) / 100, dataTransferencia, descricao, confirmacao, codigoConfirmacao } };
 }
 
 export async function handleMuseTransferenciaBancos(req, res) {
@@ -570,22 +575,28 @@ export async function handleMuseTransferenciaBancos(req, res) {
     if (!bancoOrigemRes) return res.status(400).json({ error: 'Banco de origem não encontrado.', banco_origem: d.bancoOrigem });
     if (!bancoDestinoRes) return res.status(400).json({ error: 'Banco de destino não encontrado.', banco_destino: d.bancoDestino });
 
+    // Resolve empresas de origem e destino no servidor
+    const empresaOrigemRes = await resolveEmpresa(d.empresaOrigem, sql`uid = ${uid}`);
+    const empresaDestinoRes = await resolveEmpresa(d.empresaDestino, sql`uid = ${uid}`);
+    if (!empresaOrigemRes) return res.status(400).json({ error: 'Empresa de origem não encontrada.', empresa_origem: d.empresaOrigem });
+    if (!empresaDestinoRes) return res.status(400).json({ error: 'Empresa de destino não encontrada.', empresa_destino: d.empresaDestino });
+
     const fornecedor = 'Transferência interna';
-    const empresa = await resolveEmpresa('CN', sql`uid = ${uid}`); // usa CN como padrão; pode ser ajustado
-    const empresaFinal = empresa || 'CN';
+    const empresaOrigemFinal = empresaOrigemRes;
+    const empresaDestinoFinal = empresaDestinoRes;
 
     if (!d.confirmacao) {
       const codigo = gerarCodigoConfirmacao();
       await salvarAcaoPendente(codigo, 'muse-transferencia', {
-        banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, valor: d.valor,
-        data_transferencia: d.dataTransferencia, descricao: d.descricao, empresa: empresaFinal
+        banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, empresa_origem: empresaOrigemRes, empresa_destino: empresaDestinoRes, valor: d.valor,
+        data_transferencia: d.dataTransferencia, descricao: d.descricao
       }, null);
       return res.status(200).json({
         ok: false,
         bloqueado_por_guarda: true,
         mensagem: 'Confirme a transferência antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
         codigo_confirmacao: codigo,
-        alvo: { banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, valor: d.valor, data_transferencia: d.dataTransferencia, descricao: d.descricao }
+        alvo: { banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, empresa_origem: empresaOrigemRes, empresa_destino: empresaDestinoRes, valor: d.valor, data_transferencia: d.dataTransferencia, descricao: d.descricao }
       });
     }
 
@@ -598,12 +609,12 @@ export async function handleMuseTransferenciaBancos(req, res) {
 
     // Cria os dois lançamentos tipo TRANSFERENCIA (saída na origem, entrada no destino)
     const dadosOrigem = {
-      uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaFinal,
+      uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaOrigemRes,
       vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoOrigemRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
     const dadosDestino = {
-      uid, fornecedor, descricao: `${d.descricao} - entrada de ${bancoOrigemRes}`, empresa: empresaFinal,
+      uid, fornecedor, descricao: `${d.descricao} - entrada de ${bancoOrigemRes}`, empresa: empresaDestinoRes,
       vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoDestinoRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
@@ -637,7 +648,7 @@ export async function handleMuseTransferenciaBancos(req, res) {
     return res.status(201).json({ ok: true, transferencia: { saida: saida[0], entrada: entrada[0] } });
   } catch (e) {
     console.error('[muse-transferencia-bancos] erro:', e?.message || e);
-    return res.status(500).json({ error: 'Erro ao realizar transferência.' });
+    return res.status(500).json({ error: 'Erro ao realizar transferência.', detalhe: e?.message || String(e) });
   }
 }
 
