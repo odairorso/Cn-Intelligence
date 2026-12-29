@@ -148,7 +148,7 @@ function parseSicrediPdfText(text, banksList) {
   };
 }
 
-function parseBbPdfText(text, banksList) {
+export function parseBbPdfText(text, banksList) {
   const acctMatch = text.match(/Conta(?:\s+corrente)?\s*:?\s*([0-9]+-[0-9X])/i);
   const acctId = acctMatch ? acctMatch[1].trim() : '';
   const contaSistema = matchBankAccount('1', acctId, banksList);
@@ -185,66 +185,10 @@ function parseBbPdfText(text, banksList) {
   let current = null;
   const flushCurrent = () => {
     if (!current) return;
+    const savedData = current.data;
     const rawBlock = current.parts.join(' ').replace(/\s+/g, ' ').trim();
     current = null;
-
-    if (/^Saldo\s+Anterior\b/i.test(rawBlock)) {
-      const sm = rawBlock.match(/([\d.]+,\d{2})\s*(?:\(([+-])\)|([CD]))/);
-      if (sm) {
-        const v = parseBrAmount(sm[1]) || 0;
-        saldoAnterior = (sm[2] === '-' || sm[3] === 'D') ? -v : v;
-      }
-      return;
-    }
-    if (/\bS\s*A\s*L\s*D\s*O\b/i.test(rawBlock)) {
-      const sm = rawBlock.match(/([\d.]+,\d{2})\s*(?:\(([+-])\)|([CD]))/);
-      if (sm) {
-        const v = parseBrAmount(sm[1]) || 0;
-        saldoFinal = (sm[2] === '-' || sm[3] === 'D') ? -v : v;
-      }
-      return;
-    }
-
-    // Extrai valor + sinal: "1.322,34 (-)" ou "1.322,34 D"
-    const vm = rawBlock.match(/([\d.]+,\d{2})\s*(?:\(([+-])\)|([CD]))/);
-    if (!vm) return;
-    const valAbs = parseBrAmount(vm[1]);
-    if (!valAbs || valAbs === 0) return;
-    const isNeg = vm[2] === '-' || vm[3] === 'D';
-    const valor = isNeg ? -valAbs : valAbs;
-
-    const desc = rawBlock.replace(vm[0], '').replace(/\s+/g, ' ').trim();
-    const item = {
-      indiceOfx: movimentos.length + ignoradosRendeFacil.length + 1,
-      ordemExtrato: null,
-      data: current?.data,
-      valor,
-      valorAbs,
-      direcao: valor >= 0 ? 'CREDITO' : 'DEBITO',
-      trnType: valor >= 0 ? 'CREDIT' : 'DEBIT',
-      fitid: '',
-      checknum: '',
-      name: '',
-      memo: desc,
-      textoBanco: desc,
-      cpfCnpj: extractCpfCnpjFromBankText(desc),
-      isRendeFacil: isRendeFacilLine('', desc),
-      isSaldoOuFuturo: isBalanceOrFutureLine('', desc),
-      isPixRejeitado: isPixRejeitadoLine('', desc),
-      parPixRejeitadoFitid: null,
-    };
-
-    if (item.isSaldoOuFuturo) {
-      ignoradosSaldoFuturo.push(item);
-      return;
-    }
-    if (item.isRendeFacil) {
-      ignoradosRendeFacil.push(item);
-      return;
-    }
-
-    item.ordemExtrato = movimentos.length + 1;
-    movimentos.push(item);
+    processBbBlock(savedData, rawBlock);
   };
 
   for (const line of mainLines) {
@@ -254,25 +198,13 @@ function parseBbPdfText(text, banksList) {
     }
     const dm = line.match(/^(\d{2}\/\d{2}\/\d{4})\s+(.*)$/);
     if (dm) {
-      if (current) {
-        const savedData = current.data;
-        const savedParts = current.parts;
-        current = null;
-        // Re-inject via helper
-        current = { data: savedData, parts: savedParts };
-        const tmpData = savedData;
-        const rawBlock = savedParts.join(' ').replace(/\s+/g, ' ').trim();
-        current = null;
-        processBbBlock(tmpData, rawBlock);
-      }
+      flushCurrent();
       current = { data: brDateToIso(dm[1]), parts: [dm[2]] };
     } else if (current) {
       current.parts.push(line);
     }
   }
-  if (current) {
-    processBbBlock(current.data, current.parts.join(' ').replace(/\s+/g, ' ').trim());
-  }
+  flushCurrent();
 
   function processBbBlock(dataIso, rawBlock) {
     if (!dataIso) return;
@@ -309,7 +241,7 @@ function parseBbPdfText(text, banksList) {
       ordemExtrato: null,
       data: dataIso,
       valor,
-      valorAbs,
+      valorAbs: valAbs,
       direcao: valor >= 0 ? 'CREDITO' : 'DEBITO',
       trnType: valor >= 0 ? 'CREDIT' : 'DEBIT',
       fitid: '',

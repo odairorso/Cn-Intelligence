@@ -10,7 +10,7 @@ import {
   conciliarExtratoOfx,
   detectGroupTransferTarget,
 } from '../api/_lib/extratoConciliacao.js';
-import { isExtratoPdfText } from '../api/_lib/extratoPdf.js';
+import { isExtratoPdfText, parseBbPdfText } from '../api/_lib/extratoPdf.js';
 
 const MOCK_BANKS = [
   { id: 'b-cei', nome: 'BB Cei', agencia: '0954-7', conta: '42617-2' },
@@ -199,4 +199,24 @@ test('conciliarExtratoOfx reconhece 4 lançamentos já pagos individualmente no 
   assert.equal(res.contadores.JA_PAGO, 1);
   assert.equal(res.contadores.PROPOR_NOVO, 0);
   assert.deepEqual(res.itens[0].transactionIds.sort(), ['p-1', 'p-2', 'p-3', 'p-4']);
+});
+
+test('parseBbPdfText extrai movimentos, filtra BB Rende Fácil e fecha saldo sem erro de referência', () => {
+  const txt = [
+    'Extrato de Conta Corrente',
+    'Cliente: CENTRO E ITAQUIRAI LTDA',
+    'Agência: 954-7 Conta: 42617-2',
+    '30/11/2026 Saldo Anterior 0,00 (+)',
+    '28/12/2026 954 280320029684271 Pix - Recebido EDITORA E D 316,00 (+)',
+    '28/12/2026 13128 95410920001889 BB GIRO FGO PRONAMPE 2.389,98 (-)',
+    '28/12/2026 9903 BB Rende Fácil 73,98 (+)',
+    '28/12/2026 S A L D O 2.000,00 (-)',
+  ].join('\n');
+  const parsed = parseBbPdfText(txt, MOCK_BANKS);
+  assert.equal(parsed.contaSistema.nome, 'BB Cei');
+  assert.equal(parsed.movimentos.length, 2);
+  assert.equal(parsed.ignoradosRendeFacil.length, 1);
+  assert.equal(parsed.saldoFinalOfx, -2000);
+  assert.equal(parsed.saldoFechou, true);
+  assert.equal(parsed.diferencaSaldo, 0);
 });
