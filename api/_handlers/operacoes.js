@@ -9,6 +9,7 @@
 import { sql } from '../_db.js';
 import { resolveEmpresa, resolveContaContabil } from '../_resolvers.js';
 import { normalizeText } from '../_lib/extratoOfx.js';
+import { fetchRecentTelegramActivity } from './muse.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MULTI_USO_RE = /\b(PIX\s+MARKETPLACE|MERCADO\s+PAGO|MERCADO\s+LIVRE|PAGSEGURO|STONE\s+PAGAMENTOS)\b/;
@@ -539,8 +540,11 @@ export async function handlePendencias(req, res) {
 export async function handleDiagnosticoQualidade(req, res) {
   const uid = getUid(req);
   try {
-    const out = await executarDiagnosticoQualidade(uid);
-    return res.json(out);
+    const [out, atividadeRecenteTelegram] = await Promise.all([
+      executarDiagnosticoQualidade(uid),
+      fetchRecentTelegramActivity(10, 7),
+    ]);
+    return res.json({ ...out, atividade_recente_telegram: atividadeRecenteTelegram });
   } catch (e) {
     console.error('[diagnostico-qualidade] erro:', e?.message || e);
     return res.status(500).json({ error: 'Erro ao executar diagnóstico de qualidade.' });

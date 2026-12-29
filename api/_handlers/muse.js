@@ -92,12 +92,34 @@ export async function handleMuseLancamentos(req, res) {
   }
 }
 
+// Helper leve: últimas ações do bot do Telegram (AI_*) em audit_logs.
+// Nunca lança exceção para não quebrar rotas de leitura que embutem esse resumo.
+export async function fetchRecentTelegramActivity(limit = 10, dias = 7) {
+  try {
+    const safeDias = Math.min(90, Math.max(1, toInt(dias, 7)));
+    const safeLimit = Math.min(50, Math.max(1, toInt(limit, 10)));
+    const rows = await sql`
+      SELECT id, user_uid, action, tabela, record_id, dados_novos, created_at
+      FROM audit_logs
+      WHERE action LIKE 'AI_%'
+        AND created_at >= NOW() - (${safeDias}::int * INTERVAL '1 day')
+      ORDER BY created_at DESC
+      LIMIT ${safeLimit}
+    `;
+    return rows.map(summarizeAuditRow);
+  } catch (e) {
+    console.warn('[fetchRecentTelegramActivity] aviso:', e?.message || e);
+    return [];
+  }
+}
+
 // GET /api?route=muse-saldos — saldos das contas bancárias (saldo + movimentação paga).
 export async function handleMuseSaldos(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
   try {
-    const rows = await sql`
+    const [rows, atividadeRecenteTelegram] = await Promise.all([
+      sql`
       SELECT
         b.id, b.nome, b.agencia, b.conta, b.ativo,
         COALESCE(b.saldo, 0)::numeric AS saldo_inicial,
@@ -121,7 +143,9 @@ export async function handleMuseSaldos(req, res) {
       FROM banks b
       WHERE b.uid = ${uid}
       ORDER BY b.nome ASC
-    `;
+    `,
+      fetchRecentTelegramActivity(10, 7),
+    ]);
 
     const saldos = rows.map((b) => {
       const saldoInicial = Number(b.saldo_inicial || 0);
@@ -142,7 +166,7 @@ export async function handleMuseSaldos(req, res) {
       };
     });
 
-    return res.json({ saldos });
+    return res.json({ saldos, atividade_recente_telegram: atividadeRecenteTelegram });
   } catch (e) {
     console.error('[muse-saldos] erro:', e.message);
     return res.status(500).json({ error: 'Erro ao consultar saldos.' });
