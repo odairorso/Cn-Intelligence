@@ -8,6 +8,7 @@ import {
   savePendingAction,
   loadPendingAction,
   clearPendingAction,
+  summarizeAuditRow,
 } from '../api/_handlers/aiAssistant.js';
 import { splitTelegramChunks } from '../api/_handlers/telegram.js';
 
@@ -110,4 +111,46 @@ test('extractPdfTextFromBase64 extrai texto de PDF de boleto localmente sem depe
   assert.match(extracted, /RODRIGO DE OLIVEIRA MALVINO/i);
   assert.match(extracted, /78008278809/);
   assert.equal(await extractPdfTextFromBase64(''), '');
+});
+
+test('summarizeAuditRow classifica origem MUSE, TELEGRAM_IA e SISTEMA e extrai detalhes', () => {
+  const museRow = summarizeAuditRow({
+    id: 101,
+    action: 'MUSE_CREATE',
+    tabela: 'transactions',
+    record_id: 'tx-1',
+    created_at: '2026-12-29T12:00:00.000Z',
+    dados_novos: JSON.stringify({
+      fornecedor: 'ENERGISA',
+      valor: '450.5',
+      empresa: 'CN',
+      banco: 'Sicredi CN',
+      status: 'PAGO',
+    }),
+  });
+  assert.equal(museRow.origem, 'MUSE');
+  assert.equal(museRow.action, 'MUSE_CREATE');
+  assert.equal(museRow.detalhes.fornecedor, 'ENERGISA');
+  assert.equal(museRow.detalhes.valor, 450.5);
+  assert.equal(museRow.detalhes.empresa, 'CN');
+
+  const tgRow = summarizeAuditRow({
+    id: 102,
+    action: 'AI_BAIXA',
+    tabela: 'transactions',
+    record_id: 'tx-2',
+    dados_novos: { fornecedor: 'QUIMISUL', valor: 349.5, status: 'PAGO' },
+  });
+  assert.equal(tgRow.origem, 'TELEGRAM_IA');
+  assert.equal(tgRow.detalhes.fornecedor, 'QUIMISUL');
+
+  const sysRow = summarizeAuditRow({
+    id: 103,
+    action: 'UPDATE',
+    tabela: 'suppliers',
+    record_id: 'sup-1',
+    dados_novos: '{invalido',
+  });
+  assert.equal(sysRow.origem, 'SISTEMA');
+  assert.deepEqual(sysRow.detalhes, {});
 });

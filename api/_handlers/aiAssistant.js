@@ -566,6 +566,31 @@ const READ_TOOL_DECLARATIONS = [
       },
     },
   },
+  {
+    name: 'consultar_atividade_recente',
+    description: 'Consulta o histórico recente de ações gravadas no sistema (audit_logs), incluindo tudo que o Muse (WhatsApp/Hermes), o próprio bot do Telegram (IA) ou o usuário pela tela web fizeram (lançamentos, baixas, edições, exclusões, cadastros de fornecedores e importações). Use sempre que o usuário perguntar "o que o Muse fez?", "o que foi lançado hoje?" ou citar algo feito no WhatsApp/Muse.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        origem: {
+          type: Type.STRING,
+          description: 'Opcional: filtrar por origem — MUSE (ações do Muse/WhatsApp), TELEGRAM (ações deste bot IA), SISTEMA (ações da tela web) ou TODOS (padrão).',
+        },
+        dias: {
+          type: Type.INTEGER,
+          description: 'Opcional: quantos dias para trás consultar (1 a 30, padrão 7).',
+        },
+        limite: {
+          type: Type.INTEGER,
+          description: 'Opcional: máximo de registros a retornar (1 a 30, padrão 15).',
+        },
+        tabela: {
+          type: Type.STRING,
+          description: 'Opcional: filtrar por tabela (ex: transactions, suppliers, contas_contabeis).',
+        },
+      },
+    },
+  },
 ];
 
 const WRITE_TOOL_DECLARATIONS = [
@@ -900,6 +925,45 @@ async function learnCorrection(uid, fornecedor, empresa, contaContabilId) {
   } catch {
     /* aprendizado é melhor-esforço; nunca bloqueia a operação principal */
   }
+}
+
+export function summarizeAuditRow(row = {}) {
+  const action = String(row.action || '').trim();
+  const origem = action.startsWith('MUSE_')
+    ? 'MUSE'
+    : action.startsWith('AI_')
+      ? 'TELEGRAM_IA'
+      : 'SISTEMA';
+  let payload = row.dados_novos;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch { payload = null; }
+  }
+  const detalhes = {};
+  if (payload && typeof payload === 'object') {
+    if (payload.fornecedor) detalhes.fornecedor = payload.fornecedor;
+    if (payload.nome) detalhes.nome = payload.nome;
+    if (payload.descricao) detalhes.descricao = String(payload.descricao).slice(0, 120);
+    if (payload.empresa) detalhes.empresa = payload.empresa;
+    if (payload.banco) detalhes.banco = payload.banco;
+    if (payload.valor !== undefined && payload.valor !== null) detalhes.valor = Number(payload.valor);
+    if (payload.total_lote !== undefined && payload.total_lote !== null) detalhes.total_lote = Number(payload.total_lote);
+    if (payload.status) detalhes.status = payload.status;
+    if (payload.vencimento) detalhes.vencimento = payload.vencimento;
+    if (payload.pagamento) detalhes.pagamento = payload.pagamento;
+    if (payload.motivo) detalhes.motivo = payload.motivo;
+  }
+  const createdAt = row.created_at instanceof Date
+    ? row.created_at.toISOString()
+    : (row.created_at ? String(row.created_at) : null);
+  return {
+    id: row.id ?? null,
+    origem,
+    action,
+    tabela: row.tabela || null,
+    record_id: row.record_id ? String(row.record_id) : null,
+    quando: createdAt,
+    detalhes,
+  };
 }
 
 export function hasExplicitUserWriteConfirmation(userMessage, actionType, pendingAction = null) {
@@ -1424,6 +1488,42 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
         ordem_extrato: t.ordemExtrato, data: t.data, valor: t.valorAbs, transferencia: t.transferencia,
       })),
       outras_sessoes_abertas: rows.filter((r) => r.id !== target.id).map((r) => ({ session_id: r.id, banco: r.banco_nome })),
+    };
+  }
+
+  if (name === 'consultar_atividade_recente') {
+    const origemRaw = String(args.origem || 'TODOS').trim().toUpperCase();
+    const dias = Math.min(30, Math.max(1, Number(args.dias) || 7));
+    const limite = Math.min(30, Math.max(1, Number(args.limite) || 15));
+    const tabelaArg = String(args.tabela || '').trim().toLowerCase();
+
+    const origemSql =
+      origemRaw === 'MUSE'
+        ? sql`AND action LIKE 'MUSE_%'`
+        : origemRaw === 'TELEGRAM' || origemRaw === 'IA'
+          ? sql`AND action LIKE 'AI_%'`
+          : origemRaw === 'SISTEMA' || origemRaw === 'WEB'
+            ? sql`AND action NOT LIKE 'MUSE_%' AND action NOT LIKE 'AI_%'`
+            : sql``;
+    const tabelaSql = tabelaArg ? sql`AND LOWER(tabela) = ${tabelaArg}` : sql``;
+    const scopeAudit = isAdmin ? sql`TRUE` : sql`user_uid = ${uid}`;
+
+    const rows = await safeQuery(sql`
+      SELECT id, user_uid, action, tabela, record_id, dados_novos, created_at
+      FROM audit_logs
+      WHERE ${scopeAudit}
+        AND created_at >= NOW() - (${dias}::int * INTERVAL '1 day')
+        ${origemSql}
+        ${tabelaSql}
+      ORDER BY created_at DESC
+      LIMIT ${limite}
+    `, []);
+
+    return {
+      ok: true,
+      filtro: { origem: origemRaw, dias, limite, tabela: tabelaArg || null },
+      total: rows.length,
+      atividades: rows.map(summarizeAuditRow),
     };
   }
 
@@ -2328,6 +2428,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '12. APRENDIZADO (FORNECEDOR → EMPRESA/CONTA): o snapshot traz `aprendizadoFornecedores` — mapeamentos que você aprendeu com correções passadas (fornecedor → empresa e/ou conta contábil, com `confirmacoes`). Ao lançar ou classificar um lançamento de um fornecedor já conhecido, use esse mapeamento para preencher `empresa` e `conta_contabil` automaticamente, em vez de perguntar de novo. Se o que o usuário disser AGORA conflitar com o aprendizado, o que ele disse agora tem prioridade.',
     '13. IMPORTAÇÃO DE EXTRATOS OFX/PDF E ORDEM DO EXTRATO: quando o usuário enviar um extrato (OFX ou PDF) ou falar de dúvidas/linhas do extrato (ex: IOF, tarifas, Pix rejeitado, BB Cei, BB UNOPAR), SEMPRE chame `consultar_extrato_sessao` primeiro para ler a sessão ativa (NUNCA procure uma linha nova do extrato em `buscar_lancamentos` achando que ela já foi lançada!). Use `responder_extrato_importacao` para registrar as respostas do Odair (passando o `session_id` da conta certa!) e `confirmar_extrato_importacao` somente quando ele aprovar ("aprovar" / "pode gravar"). IMPORTANTE: a ordem na aba **Bancos** FICA SIM **100% IGUAL à ordem do extrato bancário**, porque cada linha conciliada/gravada pelo OFX recebe o número exato `ordem_extrato` (1, 2, 3...) e a aba Bancos ordena por data de pagamento + `ordem_extrato` (inclusive ajustando a ordem dos lançamentos já existentes sem mudar valores).',
     '14. TRANSPARÊNCIA E EMPRESAS DO GRUPO: sempre que informar saldo, caixa ou projeção, indique explicitamente a data de referência e quais bancos foram somados. Além disso, lembre-se que Centro Educacional de Itaquiraí Ltda (BB Cei), Instituto Camacho de Educação Ltda (BB UNOPAR), Faculdade Conesul do Estado do Mato Grosso do Sul Ltda (BB FACEMS) e Colégio Naviraí Ltda (Sicredi CN / BB Cen) são contas do MESMO Grupo CN — qualquer Pix/TED entre elas é sempre TRANSFERÊNCIA entre contas, nunca receita ou despesa.',
+    '15. COMPARTILHAMENTO COM O MUSE (WHATSAPP/HERMES): o usuário também utiliza outro assistente chamado Muse (no WhatsApp/Hermes) conectado ao MESMO banco de dados do CN Financeiro. Vocês NÃO trocam mensagens diretas entre si, mas compartilham em tempo real todos os lançamentos, fornecedores, sessões de extrato OFX/PDF e logs de auditoria. Sempre que o usuário perguntar o que o Muse fez, citar algo feito no WhatsApp/Muse ou continuar uma tarefa iniciada lá, chame `consultar_atividade_recente` (ex: origem="MUSE"), `consultar_extrato_sessao` ou `buscar_lancamentos` para verificar o estado real no banco antes de responder.',
   ].join('\n');
 
   const mediaInstruction = mediaKind === 'audio'
