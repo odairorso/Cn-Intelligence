@@ -430,14 +430,23 @@ export async function handleTelegramWebhook(req, res) {
         if (prev.transferencias?.length > 0) {
           lines.push('', '**🔁 Transferências entre contas:**');
           for (const tr of prev.transferencias.slice(0, 6)) {
-            const flag = tr.transferencia?.aguardandoExtratoDestino ? ' *(aguardando extrato do destino)*' : '';
+            const flag = tr.transferencia?.aguardandoExtratoDestino ? ' (aguardando extrato do destino)' : '';
             lines.push(`• #${tr.ordemExtrato} ${tr.data} | ${tr.transferencia.contaOrigem} → ${tr.transferencia.contaDestino} | ${fmtBRL(tr.valorAbs)}${flag}`);
           }
         }
         if (prev.duvidas?.length > 0) {
+          const motivoLabel = {
+            FORNECEDOR_DESCONHECIDO: 'Fornecedor não cadastrado',
+            HISTORICO_MULTIPLO: 'Mais de uma empresa/conta no histórico',
+            SEM_HISTORICO: 'Sem histórico anterior',
+            MULTIPLOS_BOLETOS_PENDENTES: 'Mais de 1 boleto pendente com esse valor',
+            PIX_REJEITADO: 'Pix rejeitado',
+            PIX_ENVIADO_COM_REJEICAO: 'Pix enviado com rejeição',
+          };
           lines.push('', `**❓ Primeiras dúvidas (${Math.min(5, prev.duvidas.length)} de ${prev.duvidas.length}):**`);
           for (const d of prev.duvidas.slice(0, 5)) {
-            lines.push(`• #${d.ordemExtrato} ${d.data} | ${d.direcao === 'CREDITO' ? '+' : '-'}${fmtBRL(d.valorAbs)} | ${d.textoBanco.slice(0, 60)} _(${d.motivoDuvida})_`);
+            const motivoTxt = motivoLabel[d.motivoDuvida] || d.motivoDuvida;
+            lines.push(`• #${d.ordemExtrato} ${d.data} | ${d.direcao === 'CREDITO' ? '+' : '-'}${fmtBRL(d.valorAbs)} | ${d.textoBanco.slice(0, 60)} (${motivoTxt})`);
           }
           lines.push('', 'Me responda como classificar as dúvidas (ou diga quais ignorar). Nada foi gravado ainda.');
         } else if (c.PROPOR_BAIXA + c.PROPOR_NOVO + c.TRANSFERENCIA > 0) {

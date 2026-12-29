@@ -554,6 +554,17 @@ const READ_TOOL_DECLARATIONS = [
       },
     },
   },
+  {
+    name: 'consultar_extrato_sessao',
+    description: 'Consulta sessões de importação de extrato OFX/PDF em aberto (status PREVIA), retornando todas as dúvidas, propostas de baixa, propostas novas, transferências e conferência de saldo de uma conta (ex: BB Cei, BB UNOPAR, Sicredi CN). Use sempre que o usuário falar sobre linhas/dúvidas de um extrato enviado!',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        banco: { type: Type.STRING, description: 'Opcional: filtrar pelo nome do banco (ex: BB Cei, BB UNOPAR, BB FACEMS, Sicredi CN).' },
+        session_id: { type: Type.STRING, description: 'Opcional: UUID (ou prefixo de 8 chars) da sessão.' },
+      },
+    },
+  },
 ];
 
 const WRITE_TOOL_DECLARATIONS = [
@@ -1323,6 +1334,66 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
     };
   }
 
+  if (name === 'consultar_extrato_sessao') {
+    const bancoArg = String(args.banco || '').trim();
+    const sidArg = String(args.session_id || '').trim();
+    const rows = await safeQuery(sql`
+      SELECT id, banco_nome, formato, periodo_inicio, periodo_fim, saldo_final_extrato, status, previa, created_at
+      FROM extrato_import_sessions
+      WHERE uid = ${uid} AND status = 'PREVIA'
+      ORDER BY created_at DESC
+      LIMIT 6
+    `, []);
+    const filtered = rows.filter((r) => {
+      if (sidArg && !String(r.id).toLowerCase().startsWith(sidArg.toLowerCase())) return false;
+      if (bancoArg) {
+        const bn = String(r.banco_nome || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const argN = bancoArg.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!bn.includes(argN) && !argN.includes(bn)) return false;
+      }
+      return true;
+    });
+    if (filtered.length === 0) {
+      return {
+        ok: true,
+        sessoes_abertas: rows.map((r) => ({ session_id: r.id, banco: r.banco_nome, status: r.status })),
+        mensagem: 'Nenhuma sessão aberta encontrada para esse filtro.',
+      };
+    }
+    const target = filtered[0];
+    const p = target.previa || {};
+    const itens = Array.isArray(p.itens) ? p.itens : [];
+    return {
+      ok: true,
+      session_id: target.id,
+      banco: target.banco_nome,
+      formato: target.formato,
+      periodo: { inicio: target.periodo_inicio, fim: target.periodo_fim },
+      saldo_final_extrato: target.saldo_final_extrato !== null ? Number(target.saldo_final_extrato) : null,
+      contadores: p.contadores || {},
+      duvidas: itens.filter((i) => i.situacao === 'DUVIDA').slice(0, 30).map((d) => ({
+        ordem_extrato: d.ordemExtrato,
+        data: d.data,
+        valor: d.valor,
+        texto_banco: d.textoBanco,
+        motivo: d.motivoDuvida,
+        fornecedor_encontrado: d.fornecedorEncontrado || d.fornecedorSugeridoDoBanco || null,
+        opcoes_historico: d.opcoesHistorico || null,
+        candidatos_pendentes: d.candidatosPendentes || null,
+      })),
+      propostas_baixa: itens.filter((i) => i.situacao === 'PROPOR_BAIXA').map((b) => ({
+        ordem_extrato: b.ordemExtrato, data: b.data, valor: b.valorAbs, proposta: b.propostaBaixa,
+      })),
+      propostas_novo: itens.filter((i) => i.situacao === 'PROPOR_NOVO').map((n) => ({
+        ordem_extrato: n.ordemExtrato, data: n.data, valor: n.valorAbs, proposta: n.propostaNovo,
+      })),
+      transferencias: itens.filter((i) => i.situacao === 'TRANSFERENCIA').map((t) => ({
+        ordem_extrato: t.ordemExtrato, data: t.data, valor: t.valorAbs, transferencia: t.transferencia,
+      })),
+      outras_sessoes_abertas: rows.filter((r) => r.id !== target.id).map((r) => ({ session_id: r.id, banco: r.banco_nome })),
+    };
+  }
+
   const resolveBankName = async (rawBank) => {
     const clean = String(rawBank || '').trim();
     if (!clean) return '';
@@ -2030,6 +2101,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
     '12. APRENDIZADO (FORNECEDOR → EMPRESA/CONTA): o snapshot traz `aprendizadoFornecedores` — mapeamentos que você aprendeu com correções passadas (fornecedor → empresa e/ou conta contábil, com `confirmacoes`). Ao lançar ou classificar um lançamento de um fornecedor já conhecido, use esse mapeamento para preencher `empresa` e `conta_contabil` automaticamente, em vez de perguntar de novo. Se o que o usuário disser AGORA conflitar com o aprendizado, o que ele disse agora tem prioridade.',
+    '13. IMPORTAÇÃO DE EXTRATOS OFX/PDF E ORDEM DO EXTRATO: quando o usuário enviar um extrato (OFX ou PDF) ou falar de dúvidas/linhas do extrato (ex: IOF, tarifas, Pix rejeitado, BB Cei, BB UNOPAR), SEMPRE chame `consultar_extrato_sessao` primeiro para ler a sessão ativa (NUNCA procure uma linha nova do extrato em `buscar_lancamentos` achando que ela já foi lançada!). Use `responder_extrato_importacao` para registrar as respostas do Odair (passando o `session_id` da conta certa!) e `confirmar_extrato_importacao` somente quando ele aprovar ("aprovar" / "pode gravar"). IMPORTANTE: a ordem na aba **Bancos** FICA SIM **100% IGUAL à ordem do extrato bancário**, porque cada linha conciliada/gravada pelo OFX recebe o número exato `ordem_extrato` (1, 2, 3...) e a aba Bancos ordena por data de pagamento + `ordem_extrato` (inclusive ajustando a ordem dos lançamentos já existentes sem mudar valores).',
   ].join('\n');
 
   const mediaInstruction = mediaKind === 'audio'

@@ -130,6 +130,16 @@ export function matchExistingSupplier(mov, fornecedores = [], apelidos = []) {
   const hint = normalizeText(extractCounterpartyHint(mov));
   const fullTxt = normalizeText(mov.textoBanco);
 
+  // 1b) Tarifas bancárias / IOF / Cesta / Seguro do próprio banco -> mapeia direto para Banco do Brasil ou Sicredi cadastrados
+  if (/\b(COBRANCA\s+DE\s+I\.?O\.?F\.?|TARIFA\s+PIX|DEBITO\s+SERVICO\s+COBRANCA|BB\s+GIRO|BB\s+SEGURO|SEG\s+CRED\s+PROTEG)\b/.test(fullTxt)) {
+    const bb = fornecedores.find((f) => normalizeText(f.nome) === 'BANCO DO BRASIL');
+    if (bb) return { fornecedor: bb.nome, supplierId: bb.id, origem: 'TARIFA_BANCO' };
+  }
+  if (/\b(CESTA\s+DE\s+RELACIONAMENTO|TARIFA\s+COM\s+R\s+LIQUIDACAO|TARIFA\s+BAIXA\s+DE\s+TITULOS|DEB\s+TARIFA\s+FOLHA|PLANO\s+INT\s+CAPITAL|SEGURO\s+PRESTAMISTA)\b/.test(fullTxt)) {
+    const sic = fornecedores.find((f) => normalizeText(f.nome) === 'SICREDI');
+    if (sic) return { fornecedor: sic.nome, supplierId: sic.id, origem: 'TARIFA_BANCO' };
+  }
+
   // 2) Apelidos confirmados (compartilhados entre Muse e Telegram)
   for (const ap of apelidos) {
     const key = normalizeText(ap.apelido || ap.fornecedor_normalizado || '');
