@@ -599,6 +599,7 @@ export async function handleTelegramDailySummary(req, res) {
       sql`
         SELECT
           b.nome,
+          COALESCE(b.limite, 0)::numeric AS limite,
           (COALESCE(b.saldo, 0) + COALESCE((
             SELECT SUM(
               CASE
@@ -668,10 +669,25 @@ export async function handleTelegramDailySummary(req, res) {
     );
 
     if (banksRows.length > 0) {
-      lines.push('', '🏦 **Saldos Atuais dos Bancos:**');
+      lines.push('', `🏦 **Saldos Atuais dos Bancos (ref. ${todayBr}):**`);
+      const negativas = [];
+      const positivas = [];
       for (const b of banksRows) {
         const val = Number(b.saldo_atual || 0);
-        lines.push(`• ${b.nome}: ${fmtBRL(val)}${val < 0 ? ' ⚠️' : ''}`);
+        const lim = Number(b.limite || 0);
+        const disp = Math.round((val + lim) * 100) / 100;
+        const alertaLim = val < 0
+          ? (lim > 0 ? ` ⚠️ (no limite — disp. ${fmtBRL(disp)})` : ' ⚠️ (negativo)')
+          : '';
+        lines.push(`• ${b.nome}: ${fmtBRL(val)}${alertaLim}`);
+        if (val < -10) negativas.push({ nome: b.nome, saldo: val });
+        if (val > 500) positivas.push({ nome: b.nome, saldo: val });
+      }
+      if (negativas.length > 0 && positivas.length > 0) {
+        positivas.sort((a, b) => b.saldo - a.saldo);
+        const doadora = positivas[0];
+        const sugestoes = negativas.map((n) => `transferir ${fmtBRL(Math.abs(n.saldo))} de **${doadora.nome}** para **${n.nome}**`);
+        lines.push('', `💡 **Sugestão para evitar juros do cheque especial:** ${sugestoes.join('; ')}.`);
       }
     }
 

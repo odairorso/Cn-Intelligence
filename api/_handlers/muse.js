@@ -1913,3 +1913,148 @@ export async function handleMuseReabrirBanco(req, res) {
     return res.status(500).json({ error: 'Erro ao reabrir período bancário.' });
   }
 }
+
+// ─── GET /api?route=muse-dre (Fase 4 — Paridade gerencial do Muse) ──────────
+// Query: ano?, mes?, empresa?, regime? (caixa|competencia, default caixa)
+export async function handleMuseDre(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const now = new Date();
+  const ano = Number.parseInt(req.query?.ano, 10) || now.getFullYear();
+  const mes = req.query?.mes ? Number.parseInt(req.query.mes, 10) : null;
+  const empresa = String(req.query?.empresa || '').trim() || null;
+  const regime = String(req.query?.regime || 'caixa').toLowerCase() === 'competencia' ? 'competencia' : 'caixa';
+
+  if (ano < 2020 || ano > 2100) return res.status(400).json({ error: 'ano inválido.' });
+  if (mes !== null && (mes < 1 || mes > 12)) return res.status(400).json({ error: 'mes inválido (1..12).' });
+
+  const dtInicio = mes ? `${ano}-${String(mes).padStart(2, '0')}-01` : `${ano}-01-01`;
+  const lastDay = mes ? new Date(ano, mes, 0).getDate() : 31;
+  const dtFim = mes ? `${ano}-${String(mes).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}` : `${ano}-12-31`;
+
+  try {
+    let where = sql`t.uid = ${uid} AND t.deleted_at IS NULL AND t.tipo != 'TRANSFERENCIA'`;
+    if (regime === 'caixa') {
+      where = sql`${where} AND t.status = 'PAGO' AND COALESCE(t.pagamento, t.vencimento) >= ${dtInicio} AND COALESCE(t.pagamento, t.vencimento) <= ${dtFim}`;
+    } else {
+      where = sql`${where} AND t.vencimento >= ${dtInicio} AND t.vencimento <= ${dtFim}`;
+    }
+    if (empresa) where = sql`${where} AND t.empresa = ${empresa}`;
+
+    const rows = await sql`
+      SELECT
+        t.tipo,
+        COALESCE(c.codigo, 'SEM') AS codigo,
+        COALESCE(c.nome, 'Sem Conta Contábil') AS conta_nome,
+        ROUND(SUM(t.valor + COALESCE(t.juros, 0))::numeric, 2) AS total,
+        COUNT(*)::int AS qtd
+      FROM transactions t
+      LEFT JOIN contas_contabeis c ON c.id = t.conta_contabil_id
+      WHERE ${where}
+      GROUP BY 1, 2, 3
+      ORDER BY t.tipo DESC, total DESC
+    `;
+
+    const receitas = rows.filter((r) => r.tipo === 'RECEITA');
+    const despesas = rows.filter((r) => r.tipo !== 'RECEITA');
+    const totalReceitas = Math.round(receitas.reduce((a, b) => a + Number(b.total || 0), 0) * 100) / 100;
+    const totalDespesas = Math.round(despesas.reduce((a, b) => a + Number(b.total || 0), 0) * 100) / 100;
+
+    return res.json({
+      ok: true,
+      regime,
+      periodo: { ano, mes, inicio: dtInicio, fim: dtFim },
+      empresa: empresa || 'TODAS',
+      data_referencia: new Date().toISOString().slice(0, 10),
+      resumo: {
+        total_receitas: totalReceitas,
+        total_despesas: totalDespesas,
+        resultado: Math.round((totalReceitas - totalDespesas) * 100) / 100,
+      },
+      receitas,
+      despesas,
+    });
+  } catch (e) {
+    console.error('[muse-dre] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao calcular DRE.' });
+  }
+}
+
+// ─── GET /api?route=muse-projecao-caixa (Fase 4 — Paridade gerencial do Muse) ─
+// Query: dias? (7..90, default 30), empresa?
+export async function handleMuseProjecaoCaixa(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const dias = Math.min(90, Math.max(7, Number.parseInt(req.query?.dias, 10) || 30));
+  const empresa = String(req.query?.empresa || '').trim() || null;
+
+  try {
+    const hoje = new Date();
+    const dtHoje = hoje.toISOString().slice(0, 10);
+    const dtFim = new Date(hoje.getTime() + dias * 86_400_000).toISOString().slice(0, 10);
+
+    const [saldosRows, abertosRows] = await Promise.all([
+      sql`
+        SELECT b.nome, COALESCE(b.limite, 0)::numeric AS limite,
+          ROUND((COALESCE(b.saldo, 0) + COALESCE((
+            SELECT SUM(CASE
+              WHEN t.tipo = 'RECEITA' THEN (t.valor + COALESCE(t.juros, 0))
+              WHEN t.tipo = 'DESPESA' THEN -(t.valor + COALESCE(t.juros, 0))
+              WHEN t.tipo = 'TRANSFERENCIA' THEN t.valor
+              ELSE -(t.valor + COALESCE(t.juros, 0))
+            END)
+            FROM transactions t
+            WHERE t.uid = b.uid AND t.deleted_at IS NULL AND t.status = 'PAGO'
+              AND REGEXP_REPLACE(UPPER(COALESCE(t.banco, '')), '[^A-Z0-9]', '', 'g') = REGEXP_REPLACE(UPPER(COALESCE(b.nome, '')), '[^A-Z0-9]', '', 'g')
+          ), 0))::numeric, 2) AS saldo_atual
+        FROM banks b
+        WHERE b.uid = ${uid} AND b.ativo = true
+        ORDER BY b.nome ASC
+      `,
+      empresa
+        ? sql`
+            SELECT tipo, ROUND(SUM(valor)::numeric, 2) AS total, COUNT(*)::int AS qtd
+            FROM transactions
+            WHERE uid = ${uid} AND deleted_at IS NULL AND status != 'PAGO' AND pagamento IS NULL
+              AND tipo != 'TRANSFERENCIA' AND empresa = ${empresa}
+              AND vencimento >= ${dtHoje} AND vencimento <= ${dtFim}
+            GROUP BY tipo
+          `
+        : sql`
+            SELECT tipo, ROUND(SUM(valor)::numeric, 2) AS total, COUNT(*)::int AS qtd
+            FROM transactions
+            WHERE uid = ${uid} AND deleted_at IS NULL AND status != 'PAGO' AND pagamento IS NULL
+              AND tipo != 'TRANSFERENCIA'
+              AND vencimento >= ${dtHoje} AND vencimento <= ${dtFim}
+            GROUP BY tipo
+          `,
+    ]);
+
+    const saldoAtualTotal = Math.round(saldosRows.reduce((a, b) => a + Number(b.saldo_atual || 0), 0) * 100) / 100;
+    const receitasPrevistas = Number(abertosRows.find((r) => r.tipo === 'RECEITA')?.total || 0);
+    const despesasPrevistas = Number(abertosRows.find((r) => r.tipo === 'DESPESA')?.total || 0);
+    const saldoProjetado = Math.round((saldoAtualTotal + receitasPrevistas - despesasPrevistas) * 100) / 100;
+
+    return res.json({
+      ok: true,
+      data_referencia: dtHoje,
+      horizonte_dias: dias,
+      ate_data: dtFim,
+      empresa: empresa || 'TODAS',
+      saldo_atual_consolidado: saldoAtualTotal,
+      receitas_previstas: receitasPrevistas,
+      despesas_previstas: despesasPrevistas,
+      saldo_projetado: saldoProjetado,
+      bancos_considerados: saldosRows.map((b) => ({
+        nome: b.nome,
+        saldo_atual: Number(b.saldo_atual || 0),
+        limite: Number(b.limite || 0),
+      })),
+    });
+  } catch (e) {
+    console.error('[muse-projecao-caixa] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao calcular projeção de caixa.' });
+  }
+}

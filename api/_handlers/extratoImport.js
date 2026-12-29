@@ -192,7 +192,7 @@ export async function runExtratoPrevia({
   const dtInicio = parsedOfx.periodo.inicio || '2026-01-01';
   const dtFim = parsedOfx.periodo.fim || '2099-12-31';
 
-  const [pagosNoBanco, pendentesAbertos, historicoFornecedores, sessaoAnteriorConfirmada] = await Promise.all([
+  const [pagosNoBanco, pendentesAbertos, historicoFornecedores, sessaoAnteriorConfirmada, regrasClassificacao] = await Promise.all([
     sql`
       SELECT id, fornecedor, descricao, empresa, tipo, valor, juros, pagamento, vencimento,
              ofx_fitid, ordem_extrato, lote_pagamento_id, lote_pagamento_descricao
@@ -226,6 +226,12 @@ export async function runExtratoPrevia({
       WHERE uid = ${uid} AND arquivo_hash = ${arquivoHash} AND status = 'CONFIRMADO'
       ORDER BY created_at DESC LIMIT 1
     `,
+    sql`
+      SELECT id, banco_norm, banco_nome, fornecedor_norm, fornecedor_nome, direcao,
+             empresa, conta_contabil_id, centro_custo_id, somente_sugerir, ativa
+      FROM regras_classificacao
+      WHERE uid = ${uid} AND ativa = true
+    `.catch(() => []),
   ]);
 
   const previa = conciliarExtratoOfx({
@@ -235,6 +241,7 @@ export async function runExtratoPrevia({
     fornecedores: ref.suppliers,
     historicoFornecedores,
     apelidosFornecedores: ref.apelidos,
+    regrasClassificacao,
   });
 
   // Seção 7: para cada TRANSFERENCIA detectada, checa se a contrapartida já existe na conta destino

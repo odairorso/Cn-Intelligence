@@ -301,6 +301,7 @@ export function conciliarExtratoOfx({
   fornecedores = [],
   historicoFornecedores = [],
   apelidosFornecedores = [],
+  regrasClassificacao = [],
 }) {
   const bancoNome = parsedOfx.contaSistema?.nome || `Conta ${parsedOfx.acctId}`;
 
@@ -614,7 +615,7 @@ export function conciliarExtratoOfx({
       continue;
     }
 
-    // H) Não existe como pago nem pendente -> tenta propor novo pelo histórico do fornecedor
+    // H) Não existe como pago nem pendente -> consulta Motor Único de Regras e depois histórico do fornecedor
     if (!fornMatch) {
       contadores.DUVIDA += 1;
       itens.push({
@@ -622,6 +623,57 @@ export function conciliarExtratoOfx({
         situacao: 'DUVIDA',
         motivoDuvida: 'FORNECEDOR_DESCONHECIDO',
         fornecedorSugeridoDoBanco: extractCounterpartyHint(mov),
+      });
+      continue;
+    }
+
+    // H1) Regra explícita cadastrada em regras_classificacao (compartilhada Muse + Telegram)
+    const bankKeyNorm = normalizeText(bancoNome).replace(/[^A-Z0-9]/g, '');
+    const fornNormKey = normalizeText(fornMatch.fornecedor);
+    let regraHit = null;
+    let regraScore = -1;
+    for (const r of regrasClassificacao) {
+      if (r.ativa === false) continue;
+      if (normalizeText(r.fornecedor_norm || r.fornecedor_nome) !== fornNormKey) continue;
+      const rDir = String(r.direcao || 'AMBOS').toUpperCase();
+      if (rDir !== 'AMBOS' && rDir !== mov.direcao) continue;
+      const rBank = r.banco_norm ? normalizeText(r.banco_norm).replace(/[^A-Z0-9]/g, '') : null;
+      if (rBank && rBank !== bankKeyNorm) continue;
+      const sc = (rBank ? 10 : 0) + (rDir === mov.direcao ? 5 : 1);
+      if (sc > regraScore) {
+        regraScore = sc;
+        regraHit = r;
+      }
+    }
+    if (regraHit) {
+      if (regraHit.somente_sugerir) {
+        contadores.DUVIDA += 1;
+        itens.push({
+          ...mov,
+          situacao: 'DUVIDA',
+          motivoDuvida: 'REGRA_SOMENTE_SUGERIR',
+          fornecedorIdentificado: fornMatch.fornecedor,
+          sugestaoRegra: {
+            empresa: regraHit.empresa,
+            conta_contabil_id: regraHit.conta_contabil_id,
+            centro_custo_id: regraHit.centro_custo_id || null,
+          },
+        });
+        continue;
+      }
+      contadores.PROPOR_NOVO += 1;
+      itens.push({
+        ...mov,
+        situacao: 'PROPOR_NOVO',
+        propostaNovo: {
+          tipo: mov.direcao === 'CREDITO' ? 'RECEITA' : 'DESPESA',
+          fornecedor: fornMatch.fornecedor,
+          empresa: regraHit.empresa,
+          conta_contabil_id: regraHit.conta_contabil_id,
+          centro_custo_id: regraHit.centro_custo_id || null,
+          descricao: mov.textoBanco,
+          origemClassificacao: 'REGRA_CLASSIFICACAO',
+        },
       });
       continue;
     }

@@ -1,0 +1,34 @@
+name: Backup Diário Automático (CN Financeiro)
+
+on:
+  schedule:
+    # Todo dia às 06:00 BRT (10:00 UTC)
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exportar backup via API e validar integridade JSON
+        env:
+          CN_BACKUP_URL: ${{ secrets.CN_BACKUP_URL }}
+          CN_BACKUP_TOKEN: ${{ secrets.CN_BACKUP_TOKEN }}
+        run: |
+          if [ -z "$CN_BACKUP_URL" ] || [ -z "$CN_BACKUP_TOKEN" ]; then
+            echo "Secrets CN_BACKUP_URL / CN_BACKUP_TOKEN não configurados ainda no GitHub."
+            exit 0
+          fi
+          DATE=$(date -u +"%Y-%m-%d")
+          OUT="backup-cn-${DATE}.json"
+          curl -fsSL -H "Authorization: Bearer ${CN_BACKUP_TOKEN}" "${CN_BACKUP_URL}" -o "${OUT}"
+          node -e "const fs = require('fs'); const d = JSON.parse(fs.readFileSync('${OUT}', 'utf8')); console.log('Backup OK:', Object.keys(d));"
+          gzip -9 "${OUT}"
+
+      - name: Salvar artefato de backup (retenção 30 dias)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cn-financeiro-backup-${{ github.run_id }}
+          path: backup-cn-*.json.gz
+          retention-days: 30
+          if-no-files-found: ignore
