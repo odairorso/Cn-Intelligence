@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { sql } from '../_db.js';
 import { safeEqual } from '../_utils.js';
 import { resolveEmpresa, resolveContaContabil } from '../_resolvers.js';
+import { summarizeAuditRow } from './aiAssistant.js';
 
 // Valida o token do Muse (timing-safe). Retorna false se a API estiver desabilitada
 // (MUSE_API_TOKEN ausente), se o token for vazio ou se não bater.
@@ -2094,5 +2095,52 @@ export async function handleMuseProjecaoCaixa(req, res) {
   } catch (e) {
     console.error('[muse-projecao-caixa] erro:', e?.message || e);
     return res.status(500).json({ error: 'Erro ao calcular projeção de caixa.' });
+  }
+}
+
+// GET /api?route=muse-atividade-recente
+// Consulta ações recentes em audit_logs (Telegram IA, Muse ou Sistema) para visibilidade compartilhada.
+// Filtros: origem (TODOS|TELEGRAM|MUSE|SISTEMA, padrão TODOS), dias (1..90, padrão 7),
+// limit (1..50, padrão 20), tabela (opcional: transactions, suppliers, banks, etc.).
+export async function handleMuseAtividadeRecente(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const origem = String(req.query?.origem || 'TODOS').trim().toUpperCase();
+  const dias = Math.min(90, Math.max(1, toInt(req.query?.dias, 7)));
+  const limite = Math.min(50, Math.max(1, toInt(req.query?.limit ?? req.query?.limite, 20)));
+  const tabela = String(req.query?.tabela || '').trim();
+
+  try {
+    const conditions = [sql`created_at >= NOW() - (${dias}::int * INTERVAL '1 day')`];
+    if (origem === 'MUSE') {
+      conditions.push(sql`action LIKE 'MUSE_%'`);
+    } else if (origem === 'TELEGRAM' || origem === 'TELEGRAM_IA') {
+      conditions.push(sql`action LIKE 'AI_%'`);
+    } else if (origem === 'SISTEMA') {
+      conditions.push(sql`action NOT LIKE 'MUSE_%' AND action NOT LIKE 'AI_%'`);
+    }
+    if (tabela) {
+      conditions.push(sql`tabela = ${tabela}`);
+    }
+
+    const whereClause = sql.join(conditions, sql` AND `);
+    const rows = await sql`
+      SELECT id, user_uid, action, tabela, record_id, dados_novos, created_at
+      FROM audit_logs
+      WHERE ${whereClause}
+      ORDER BY created_at DESC
+      LIMIT ${limite}
+    `;
+
+    return res.json({
+      ok: true,
+      filtro: { origem, dias, limite, tabela: tabela || null },
+      total: rows.length,
+      atividades: rows.map(summarizeAuditRow),
+    });
+  } catch (e) {
+    console.error('[muse-atividade-recente] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao consultar atividade recente.' });
   }
 }

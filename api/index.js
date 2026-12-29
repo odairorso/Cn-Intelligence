@@ -93,7 +93,7 @@ export default async function handler(req, res) {
   const museReadRoutes = new Set([
     'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato',
     'muse-regras', 'muse-pendencias', 'muse-diagnostico', 'muse-dre', 'muse-projecao-caixa', 'muse-orcamentos',
-    'muse-ucs', 'muse-emprestimos', 'muse-metas-receita', 'muse-fechamentos',
+    'muse-ucs', 'muse-emprestimos', 'muse-metas-receita', 'muse-fechamentos', 'muse-atividade-recente',
   ]);
   const extratoHybridRoutes = new Set([
     'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar', 'importar-extrato-desfazer',
@@ -374,7 +374,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor', 'muse-atividade-recente']);
   if (!publicRoutes.has(route) && !req.isMuseAuth) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -473,6 +473,7 @@ export default async function handler(req, res) {
         case 'muse-reabrir-banco': { const m = await import('./_handlers/muse.js'); return m.handleMuseReabrirBanco(req, res); }
         case 'muse-dre': { const m = await import('./_handlers/muse.js'); return m.handleMuseDre(req, res); }
         case 'muse-projecao-caixa': { const m = await import('./_handlers/muse.js'); return m.handleMuseProjecaoCaixa(req, res); }
+        case 'muse-atividade-recente': { const m = await import('./_handlers/muse.js'); return m.handleMuseAtividadeRecente(req, res); }
         case 'muse-regras':
         case 'muse-salvar-regra': { const m = await import('./_handlers/operacoes.js'); return m.handleRegrasClassificacao(req, res); }
         case 'muse-pendencias':
