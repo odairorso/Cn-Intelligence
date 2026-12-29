@@ -82,7 +82,7 @@ export default async function handler(req, res) {
   const { route, id } = req.query;
 
   // ── API do Muse (token próprio MUSE_API_TOKEN) ─────────────────────────────
-  const museWriteRoutes = new Set(['muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita']);
+  const museWriteRoutes = new Set(['muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento']);
   const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis']);
   if (museReadRoutes.has(route) || museWriteRoutes.has(route)) {
     const museToken = process.env.MUSE_API_TOKEN;
