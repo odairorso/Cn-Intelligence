@@ -569,6 +569,8 @@ export async function confirmExtratoSession({
     transferencias_em_espera: 0,
     ordem_ajustada_existentes: 0,
     ignorados: 0,
+    created_ids: [],
+    paid_ids: [],
   };
 
   await transaction(async (client) => {
@@ -656,6 +658,7 @@ export async function confirmExtratoSession({
         );
         if (upd.rows.length > 0) {
           resumoExec.baixados += upd.rows.length;
+          resumoExec.paid_ids.push(...upd.rows.map((r) => String(r.id)));
           await client.query(
             `INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_novos)
              VALUES ($1, 'EXTRATO_BAIXA_LOTE', 'transactions', $2, $3)`,
@@ -686,6 +689,7 @@ export async function confirmExtratoSession({
         );
         if (upd.rows.length > 0) {
           resumoExec.baixados += 1;
+          resumoExec.paid_ids.push(String(upd.rows[0].id));
           await client.query(
             `INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_novos)
              VALUES ($1, 'EXTRATO_BAIXA', 'transactions', $2, $3)`,
@@ -736,6 +740,7 @@ export async function confirmExtratoSession({
           ]
         );
         resumoExec.gravados_novos += 1;
+        resumoExec.created_ids.push(String(ins.rows[0].id));
         await client.query(
           `INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_novos)
            VALUES ($1, 'EXTRATO_CREATE', 'transactions', $2, $3)`,
@@ -788,9 +793,10 @@ export async function confirmExtratoSession({
           ) RETURNING id`,
           [uid, `TRANSF: ${destino}`, desc, item.data, item.valorAbs, origem, isOrigemAtual ? (item.fitid || null) : null, isOrigemAtual ? item.ordemExtrato : null]
         );
+        resumoExec.created_ids.push(String(insOrigem.rows[0].id));
 
         if (!t.parExistenteNoDestino) {
-          await client.query(
+          const insDest = await client.query(
             `INSERT INTO transactions (
               uid, tipo, fornecedor, descricao, empresa,
               vencimento, pagamento, valor, juros, status,
@@ -799,9 +805,10 @@ export async function confirmExtratoSession({
               $1, 'TRANSFERENCIA', $2, $3, 'TRANSFERENCIA',
               $4, $4, ROUND($5::numeric, 2), 0, 'PAGO',
               $6, $7, $8, true, $1, NOW()
-            )`,
+            ) RETURNING id`,
             [uid, `TRANSF: ${origem}`, desc, item.data, item.valorAbs, destino, !isOrigemAtual ? (item.fitid || null) : null, !isOrigemAtual ? item.ordemExtrato : null]
           );
+          if (insDest.rows[0]?.id) resumoExec.created_ids.push(String(insDest.rows[0].id));
         }
 
         resumoExec.transferencias_gravadas += 1;
@@ -901,5 +908,143 @@ export async function handleImportarExtratoConfirmar(req, res) {
     return res.status(out.status || (out.ok ? 200 : 400)).json(out);
   } catch (e) {
     return handleError(res, e, 'extratoImport.js handleImportarExtratoConfirmar');
+  }
+}
+
+/**
+ * Desfaz uma sessão de importação de extrato já CONFIRMADA em transação atômica:
+ * - Soft-delete em todos os lançamentos criados pela sessão
+ * - Estorna para PENDENTE todas as baixas realizadas pela sessão
+ * - Marca a sessão como DESFEITO e registra auditoria
+ */
+export async function desfazerExtratoSession({ uid, sessionId, motivo = 'Solicitado pelo usuário' }) {
+  if (!sessionId) return { ok: false, status: 400, error: 'session_id é obrigatório.' };
+
+  const sessRows = await sql`
+    SELECT * FROM extrato_import_sessions
+    WHERE id = ${sessionId} AND uid = ${uid}
+    LIMIT 1
+  `;
+  if (sessRows.length === 0) return { ok: false, status: 404, error: 'Sessão de importação não encontrada.' };
+  const session = sessRows[0];
+  if (session.status === 'DESFEITO') {
+    return { ok: false, status: 409, error: 'Esta importação de extrato já foi desfeita anteriormente.' };
+  }
+  if (session.status !== 'CONFIRMADO') {
+    return { ok: false, status: 400, error: `Só é possível desfazer sessões com status CONFIRMADO (status atual: ${session.status}).` };
+  }
+
+  const resultado = session.resultado || {};
+  let createdIds = Array.isArray(resultado.created_ids) ? [...new Set(resultado.created_ids)] : [];
+  let paidIds = Array.isArray(resultado.paid_ids) ? [...new Set(resultado.paid_ids)] : [];
+
+  // Fallback para sessões antigas (antes de created_ids/paid_ids): recupera via audit_logs
+  if (createdIds.length === 0 && paidIds.length === 0) {
+    const auditRows = await sql`
+      SELECT action, record_id, dados_novos
+      FROM audit_logs
+      WHERE tabela = 'transactions'
+        AND dados_novos->>'session_id' = ${String(sessionId)}
+    `;
+    for (const r of auditRows) {
+      if (r.action === 'EXTRATO_CREATE' || r.action === 'EXTRATO_TRANSFER') {
+        if (r.record_id) createdIds.push(String(r.record_id));
+      } else if (r.action === 'EXTRATO_BAIXA') {
+        if (r.record_id) paidIds.push(String(r.record_id));
+      } else if (r.action === 'EXTRATO_BAIXA_LOTE' && Array.isArray(r.dados_novos?.ids)) {
+        paidIds.push(...r.dados_novos.ids.map(String));
+      }
+    }
+    createdIds = [...new Set(createdIds)];
+    paidIds = [...new Set(paidIds)];
+  }
+
+  const rollbackResumo = {
+    criados_excluidos: 0,
+    baixados_estornados: 0,
+    motivo: String(motivo || 'Solicitado pelo usuário').slice(0, 240),
+  };
+
+  try {
+    await transaction(async (client) => {
+      if (createdIds.length > 0) {
+        const delRes = await client.query(
+          `UPDATE transactions
+           SET deleted_at = NOW(), updated_at = NOW(), updated_by = $1
+           WHERE id = ANY($2::uuid[]) AND deleted_at IS NULL
+           RETURNING id`,
+          [uid, createdIds]
+        );
+        rollbackResumo.criados_excluidos = delRes.rows.length;
+      }
+
+      if (paidIds.length > 0) {
+        const estRes = await client.query(
+          `UPDATE transactions
+           SET status = 'PENDENTE',
+               pagamento = NULL,
+               banco = NULL,
+               ofx_fitid = NULL,
+               ordem_extrato = NULL,
+               conciliado_ofx = false,
+               lote_pagamento_id = NULL,
+               lote_pagamento_descricao = NULL,
+               paid_at = NULL,
+               updated_at = NOW(),
+               updated_by = $1
+           WHERE id = ANY($2::uuid[]) AND deleted_at IS NULL AND status = 'PAGO'
+           RETURNING id`,
+          [uid, paidIds]
+        );
+        rollbackResumo.baixados_estornados = estRes.rows.length;
+      }
+
+      const novoResultado = { ...resultado, desfeito_em: new Date().toISOString(), rollback: rollbackResumo };
+      await client.query(
+        `UPDATE extrato_import_sessions
+         SET status = 'DESFEITO',
+             resultado = $1::jsonb,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [JSON.stringify(novoResultado), sessionId]
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+         VALUES ($1, 'EXTRATO_DESFEITO', 'extrato_import_sessions', $2, $3, $4)`,
+        [uid, String(sessionId), JSON.stringify({ status: session.status, banco: session.banco_nome }), JSON.stringify(rollbackResumo)]
+      );
+    });
+  } catch (err) {
+    if (String(err?.message || '').includes('PERIODO_FECHADO')) {
+      return { ok: false, status: 409, error: err.message };
+    }
+    throw err;
+  }
+
+  const saldoFinalSistema = await computeCurrentBankBalance(session.banco_nome);
+  return {
+    ok: true,
+    status: 200,
+    session_id: sessionId,
+    banco: session.banco_nome,
+    rollback: rollbackResumo,
+    saldo_sistema_agora: saldoFinalSistema,
+  };
+}
+
+export async function handleImportarExtratoDesfazer(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  try {
+    const uid = resolveRequestUid(req);
+    const body = req.body || {};
+    const out = await desfazerExtratoSession({
+      uid,
+      sessionId: body.session_id,
+      motivo: body.motivo || 'Solicitado pelo usuário',
+    });
+    return res.status(out.status || (out.ok ? 200 : 400)).json(out);
+  } catch (e) {
+    return handleError(res, e, 'extratoImport.js handleImportarExtratoDesfazer');
   }
 }

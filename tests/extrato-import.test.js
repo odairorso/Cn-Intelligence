@@ -220,3 +220,19 @@ test('parseBbPdfText extrai movimentos, filtra BB Rende Fácil e fecha saldo sem
   assert.equal(parsed.saldoFechou, true);
   assert.equal(parsed.diferencaSaldo, 0);
 });
+
+test('detectGroupTransferTarget reconhece razões sociais completas das empresas do Grupo CN', () => {
+  const t1 = detectGroupTransferTarget(
+    { direcao: 'CREDITO', textoBanco: 'Pix Recebido INSTITUTO CAMACHO DE EDUCACAO LTDA', cpfCnpj: null },
+    'BB Cei'
+  );
+  assert.equal(t1?.contaOrigem, 'BB UNOPAR');
+  assert.equal(t1?.contaDestino, 'BB Cei');
+
+  const t2 = detectGroupTransferTarget(
+    { direcao: 'DEBITO', textoBanco: 'Transferencia enviada FACULDADE CONESUL DO ESTADO DO MATO GROSSO DO SUL', cpfCnpj: null },
+    'BB Cei'
+  );
+  assert.equal(t2?.contaOrigem, 'BB Cei');
+  assert.equal(t2?.contaDestino, 'BB FACEMS');
+});

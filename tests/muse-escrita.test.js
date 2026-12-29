@@ -8,6 +8,11 @@ import {
   parseExcluirLancamentoInput,
   parseCriarFornecedorInput,
   parseBaixaLoteInput,
+  computePayloadHash,
+  parseEstornarBaixaInput,
+  parseAuditarSaldoInput,
+  parseFecharBancoInput,
+  parseReabrirBancoInput,
 } from '../api/_handlers/muse.js';
 
 test('parseBaixaInput valida entrada de baixa', () => {
@@ -197,4 +202,42 @@ test('parseCriarReceitaInput valida entrada de criação de receita', () => {
     assert.equal(parseBaixaLoteInput({ ids: [id1, id2], banco: 'BB Cei', data_pagamento: '2026-12-18', valor_esperado_lote: -10 }).ok, false);
     // Inválido: confirmacao=true sem codigo_confirmacao
     assert.equal(parseBaixaLoteInput({ ids: [id1, id2], banco: 'BB Cei', data_pagamento: '2026-12-18', confirmacao: true }).ok, false);
+  });
+
+  test('computePayloadHash é determinístico independentemente da ordem das chaves', () => {
+    const h1 = computePayloadHash({ b: 2, a: 1, nested: { y: 'z', x: 'w' } });
+    const h2 = computePayloadHash({ nested: { x: 'w', y: 'z' }, a: 1, b: 2 });
+    const h3 = computePayloadHash({ a: 1, b: 3, nested: { x: 'w', y: 'z' } });
+    assert.equal(h1, h2);
+    assert.notEqual(h1, h3);
+  });
+
+  test('parseEstornarBaixaInput valida estorno com motivo obrigatório', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const r = parseEstornarBaixaInput({ id, motivo: 'Baixado no banco errado' });
+    assert.equal(r.ok, true);
+    assert.equal(r.data.id, id);
+    assert.equal(r.data.motivo, 'Baixado no banco errado');
+    assert.equal(parseEstornarBaixaInput({ id: 'invalido', motivo: 'Teste' }).ok, false);
+    assert.equal(parseEstornarBaixaInput({ id, motivo: 'ok' }).ok, false);
+    assert.equal(parseEstornarBaixaInput({ id, motivo: 'Teste', confirmacao: true }).ok, false);
+  });
+
+  test('parseAuditarSaldoInput, parseFecharBancoInput e parseReabrirBancoInput validam entradas', () => {
+    const a = parseAuditarSaldoInput({ banco: 'BB Cei', saldo_banco: -2000, data_corte: '2026-12-28' });
+    assert.equal(a.ok, true);
+    assert.equal(a.data.saldoBanco, -2000);
+    assert.equal(parseAuditarSaldoInput({}).ok, false);
+    assert.equal(parseAuditarSaldoInput({ banco: 'BB Cei', data_corte: '28/12/2026' }).ok, false);
+
+    const f = parseFecharBancoInput({ banco: 'BB Cei', data_corte: '2026-12-28', saldo_banco: -2000 });
+    assert.equal(f.ok, true);
+    assert.equal(f.data.saldoBanco, -2000);
+    assert.equal(parseFecharBancoInput({ banco: 'BB Cei', data_corte: '2026-12-28' }).ok, false);
+    assert.equal(parseFecharBancoInput({ banco: 'BB Cei', data_corte: '2026-12-28', saldo_banco: -2000, confirmacao: true }).ok, false);
+
+    const re = parseReabrirBancoInput({ banco: 'BB Cei', motivo: 'Lançar tarifa esquecida' });
+    assert.equal(re.ok, true);
+    assert.equal(parseReabrirBancoInput({ banco: 'BB Cei', motivo: 'oi' }).ok, false);
+    assert.equal(parseReabrirBancoInput({ banco: 'BB Cei', motivo: 'Motivo valido', confirmacao: true }).ok, false);
   });

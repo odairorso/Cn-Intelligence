@@ -316,6 +316,57 @@ function gerarCodigoConfirmacao() {
   return crypto.randomBytes(8).toString('hex');
 }
 
+// Gera hash determinístico (SHA-256) do payload para amarrar confirmação aos dados exatos
+export function computePayloadHash(obj) {
+  const canonical = (val) => {
+    if (val === null || val === undefined) return null;
+    if (Array.isArray(val)) return val.map(canonical);
+    if (typeof val === 'object') {
+      const sorted = {};
+      for (const k of Object.keys(val).sort()) sorted[k] = canonical(val[k]);
+      return sorted;
+    }
+    return val;
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical(obj))).digest('hex');
+}
+
+function getIdempotencyKey(req) {
+  const raw = req?.headers?.['x-idempotency-key'] || req?.body?.idempotency_key || '';
+  const clean = String(raw || '').trim().slice(0, 160);
+  return clean.length >= 6 ? clean : null;
+}
+
+async function checkMuseIdempotency(req, route) {
+  const key = getIdempotencyKey(req);
+  if (!key) return null;
+  try {
+    const rows = await sql`
+      SELECT status_code, response_body
+      FROM muse_idempotency_keys
+      WHERE key = ${key} AND route = ${route} AND expira_em > NOW()
+      LIMIT 1
+    `;
+    if (rows.length > 0) return { key, hit: rows[0] };
+  } catch (e) {
+    console.warn('[muse-idempotency] falha ao consultar chave:', e?.message || e);
+  }
+  return { key, hit: null };
+}
+
+async function saveMuseIdempotency(key, route, uid, statusCode, body) {
+  if (!key) return;
+  try {
+    await sql`
+      INSERT INTO muse_idempotency_keys (key, route, uid, status_code, response_body)
+      VALUES (${key}, ${route}, ${uid}, ${statusCode}, ${JSON.stringify(body)}::jsonb)
+      ON CONFLICT (key) DO NOTHING
+    `;
+  } catch (e) {
+    console.warn('[muse-idempotency] falha ao salvar chave:', e?.message || e);
+  }
+}
+
 // Resolve nomes dos bancos no servidor (igual ao bot do Telegram)
 async function resolveBankNameMuse(rawBank, uid) {
   const clean = String(rawBank || '').trim();
@@ -330,22 +381,26 @@ async function resolveBankNameMuse(rawBank, uid) {
   return null;
 }
 
-async function salvarAcaoPendente(codigo, acao, dadosNovos, dadosAntigos = null) {
+async function salvarAcaoPendente(codigo, acao, dadosNovos, dadosAntigos = null, payloadHash = null) {
   await sql`
-    INSERT INTO muse_acoes_pendentes (codigo, acao, dados_novos, dados_antigos)
-    VALUES (${codigo}, ${acao}, ${JSON.stringify(dadosNovos)}, ${dadosAntigos ? JSON.stringify(dadosAntigos) : null})
+    INSERT INTO muse_acoes_pendentes (codigo, acao, dados_novos, dados_antigos, payload_hash)
+    VALUES (${codigo}, ${acao}, ${JSON.stringify(dadosNovos)}, ${dadosAntigos ? JSON.stringify(dadosAntigos) : null}, ${payloadHash})
   `;
 }
 
-async function buscarEConsumirAcaoPendente(codigo) {
+async function buscarEConsumirAcaoPendente(codigo, expectedPayloadHash = null) {
   const rows = await sql`
-    SELECT id, acao, dados_novos, dados_antigos, confirmado, expira_em
+    SELECT id, acao, dados_novos, dados_antigos, confirmado, expira_em, payload_hash
     FROM muse_acoes_pendentes
     WHERE codigo = ${codigo} AND expira_em > NOW() AND confirmado = false
   `;
   if (rows.length === 0) return null;
+  const row = rows[0];
+  if (expectedPayloadHash && row.payload_hash && row.payload_hash !== expectedPayloadHash) {
+    return { mismatch: true, acao: row.acao };
+  }
   await sql`UPDATE muse_acoes_pendentes SET confirmado = true WHERE codigo = ${codigo}`;
-  return rows[0];
+  return row;
 }
 
 // ─── POST /api?route=muse-baixar-lancamento ────────────────────────────────
@@ -1105,14 +1160,21 @@ export async function handleMuseCriarFornecedor(req, res) {
       });
     }
 
-    // 2. Confirmação em 2 etapas (etapa 1: gera código pendente e aguarda aprovação)
+    // 2. Confirmação em 2 etapas (etapa 1: gera código pendente amarrado ao hash exato do payload)
+    const payloadHash = computePayloadHash({
+      nome: d.nome.toUpperCase(),
+      cnpj: docDigits || null,
+      email: d.email,
+      telefone: d.telefone,
+    });
     if (!d.confirmacao) {
       const codigo = gerarCodigoConfirmacao();
       await salvarAcaoPendente(
         codigo,
         'muse-criar-fornecedor',
         { nome: d.nome, cnpj: d.cnpj, email: d.email, telefone: d.telefone },
-        null
+        null,
+        payloadHash
       );
       return res.status(200).json({
         ok: false,
@@ -1123,8 +1185,11 @@ export async function handleMuseCriarFornecedor(req, res) {
       });
     }
 
-    // 3. Etapa 2: exige e consome código de confirmação válido
-    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+    // 3. Etapa 2: exige e consome código de confirmação válido com hash idêntico
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao, payloadHash);
+    if (pendente?.mismatch) {
+      return res.status(400).json({ error: 'Os dados enviados na confirmação não conferem com a prévia aprovada. Gere uma nova confirmação.' });
+    }
     if (!pendente || pendente.acao !== 'muse-criar-fornecedor') {
       return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
     }
@@ -1290,8 +1355,18 @@ export async function handleMuseBaixaLote(req, res) {
     }
 
     const descLote = d.descricaoLote || `Pagamento em lote (${targets.length} itens)`;
+    const idem = await checkMuseIdempotency(req, 'muse-baixar-lote');
+    if (idem?.hit) return res.status(idem.hit.status_code).json(idem.hit.response_body);
 
-    // 6. Confirmação em 2 etapas (etapa 1: gera código pendente)
+    const payloadHash = computePayloadHash({
+      ids: [...targets.map((t) => t.id)].sort(),
+      banco: bancoResolvido,
+      data_pagamento: d.dataPagamento,
+      total_lote: totalLote,
+      agrupar_no_extrato: d.agruparNoExtrato,
+    });
+
+    // 6. Confirmação em 2 etapas (etapa 1: gera código pendente amarrado ao hash exato)
     if (!d.confirmacao) {
       const codigo = gerarCodigoConfirmacao();
       const resumoAlvo = {
@@ -1317,7 +1392,8 @@ export async function handleMuseBaixaLote(req, res) {
         codigo,
         'muse-baixar-lote',
         resumoAlvo,
-        targets.map((t) => ({ id: t.id, status: t.status, banco: t.banco, pagamento: t.pagamento, lote_pagamento_id: t.lote_pagamento_id }))
+        targets.map((t) => ({ id: t.id, status: t.status, banco: t.banco, pagamento: t.pagamento, lote_pagamento_id: t.lote_pagamento_id })),
+        payloadHash
       );
       return res.status(200).json({
         ok: false,
@@ -1328,8 +1404,11 @@ export async function handleMuseBaixaLote(req, res) {
       });
     }
 
-    // 7. Etapa 2: exige e consome código de confirmação válido
-    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+    // 7. Etapa 2: exige e consome código de confirmação válido com hash idêntico
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao, payloadHash);
+    if (pendente?.mismatch) {
+      return res.status(400).json({ error: 'Os dados do lote mudaram desde a prévia. Gere uma nova confirmação.' });
+    }
     if (!pendente || pendente.acao !== 'muse-baixar-lote') {
       return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
     }
@@ -1380,7 +1459,7 @@ export async function handleMuseBaixaLote(req, res) {
       console.warn('[muse-baixar-lote] falha ao registrar auditoria:', auditErr?.message || auditErr);
     }
 
-    return res.status(200).json({
+    const responsePayload = {
       ok: true,
       lote_pagamento_id: loteId,
       descricao_lote: d.agruparNoExtrato ? descLote : null,
@@ -1389,9 +1468,448 @@ export async function handleMuseBaixaLote(req, res) {
       total_lote: totalLote,
       qtd: baixados.length,
       baixados,
-    });
+    };
+    await saveMuseIdempotency(idem?.key, 'muse-baixar-lote', uid, 200, responsePayload);
+    return res.status(200).json(responsePayload);
   } catch (e) {
+    if (String(e?.message || '').includes('PERIODO_FECHADO')) {
+      return res.status(409).json({ error: e.message });
+    }
     console.error('[muse-baixar-lote] erro:', e?.message || e);
     return res.status(500).json({ error: 'Erro ao dar baixa em lote.' });
+  }
+}
+
+// ─── POST /api?route=muse-estornar-baixa ────────────────────────────────────
+// Corpo JSON: { id, motivo, confirmacao?, codigo_confirmacao?, idempotency_key? }
+// Estorna um lançamento PAGO de volta para PENDENTE, exigindo motivo, confirmação travada e auditoria.
+export function parseEstornarBaixaInput(body = {}) {
+  const id = String(body.id || '').trim();
+  const motivo = String(body.motivo || '').trim().slice(0, 240);
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!UUID_RE.test(id)) errors.push('id deve ser um UUID válido');
+  if (!motivo || motivo.length < 3) errors.push('motivo é obrigatório (mínimo 3 caracteres)');
+  if (confirmacao && !codigoConfirmacao) errors.push('codigo_confirmacao é obrigatório quando confirmacao=true');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { id, motivo, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseEstornarBaixa(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseEstornarBaixaInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    const idem = await checkMuseIdempotency(req, 'muse-estornar-baixa');
+    if (idem?.hit) return res.status(idem.hit.status_code).json(idem.hit.response_body);
+
+    const rows = await sql`
+      SELECT id, fornecedor, descricao, empresa, tipo, status, banco,
+             valor::numeric AS valor, juros::numeric AS juros,
+             TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento,
+             TO_CHAR(pagamento, 'YYYY-MM-DD') AS pagamento,
+             lote_pagamento_id
+      FROM transactions
+      WHERE uid = ${uid} AND id = ${d.id} AND deleted_at IS NULL AND tipo != 'TRANSFERENCIA'
+      LIMIT 1
+    `;
+    if (rows.length === 0) return res.status(404).json({ error: 'Lançamento não encontrado.' });
+    const target = rows[0];
+    if (target.status !== 'PAGO') {
+      return res.status(409).json({ error: `Este lançamento não está PAGO (status atual: ${target.status}).` });
+    }
+
+    const payloadHash = computePayloadHash({ id: target.id, valor: Number(target.valor), banco: target.banco, pagamento: target.pagamento });
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(
+        codigo,
+        'muse-estornar-baixa',
+        { id: target.id, motivo: d.motivo },
+        target,
+        payloadHash
+      );
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme o estorno antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { ...target, valor: Number(target.valor), motivo: d.motivo },
+      });
+    }
+
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao, payloadHash);
+    if (pendente?.mismatch) {
+      return res.status(400).json({ error: 'Os dados do lançamento mudaram desde a prévia. Gere uma nova confirmação.' });
+    }
+    if (!pendente || pendente.acao !== 'muse-estornar-baixa') {
+      return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+    }
+
+    const updated = await sql`
+      UPDATE transactions
+      SET status = 'PENDENTE',
+          pagamento = NULL,
+          banco = NULL,
+          paid_at = NULL,
+          lote_pagamento_id = NULL,
+          lote_pagamento_descricao = NULL,
+          ofx_fitid = NULL,
+          ordem_extrato = NULL,
+          conciliado_ofx = false,
+          updated_at = NOW(),
+          updated_by = ${uid}
+      WHERE id = ${target.id} AND uid = ${uid} AND deleted_at IS NULL AND status = 'PAGO'
+      RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_ESTORNO', 'transactions', ${String(target.id)}, ${JSON.stringify(target)}, ${JSON.stringify({ ...updated[0], motivo: d.motivo })})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-estornar-baixa] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    const resp = { ok: true, estornado: updated[0], motivo: d.motivo };
+    await saveMuseIdempotency(idem?.key, 'muse-estornar-baixa', uid, 200, resp);
+    return res.status(200).json(resp);
+  } catch (e) {
+    if (String(e?.message || '').includes('PERIODO_FECHADO')) {
+      return res.status(409).json({ error: e.message });
+    }
+    console.error('[muse-estornar-baixa] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao estornar baixa.' });
+  }
+}
+
+// ─── Helper compartilhado: calcula saldo do banco até uma data de corte ──────
+async function calcularSaldoBancoAte(uid, bancoNome, dataCorte = null) {
+  const bankNorm = String(bancoNome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const bRows = await sql`
+    SELECT id, nome, COALESCE(saldo, 0)::numeric AS saldo_inicial, COALESCE(limite, 0)::numeric AS limite
+    FROM banks
+    WHERE uid = ${uid} AND REGEXP_REPLACE(UPPER(COALESCE(nome, '')), '[^A-Z0-9]', '', 'g') = ${bankNorm}
+    LIMIT 1
+  `;
+  if (bRows.length === 0) return null;
+  const b = bRows[0];
+  const dateFilter = dataCorte ? sql`AND COALESCE(t.pagamento, t.vencimento) <= ${dataCorte}` : sql``;
+  const movRows = await sql`
+    SELECT COALESCE(SUM(
+      CASE
+        WHEN t.valor = 'NaN'::numeric THEN 0
+        WHEN t.tipo = 'RECEITA' THEN (t.valor + COALESCE(t.juros, 0))
+        WHEN t.tipo = 'DESPESA' THEN -(t.valor + COALESCE(t.juros, 0))
+        WHEN t.tipo = 'TRANSFERENCIA' THEN t.valor
+        ELSE -(t.valor + COALESCE(t.juros, 0))
+      END
+    ), 0)::numeric AS mov_paga,
+    COUNT(*)::int AS qtd_pagos
+    FROM transactions t
+    WHERE t.uid = ${uid}
+      AND t.deleted_at IS NULL
+      AND t.status = 'PAGO'
+      AND REGEXP_REPLACE(UPPER(COALESCE(t.banco, '')), '[^A-Z0-9]', '', 'g') = ${bankNorm}
+      ${dateFilter}
+  `;
+  const saldoInicial = Number(b.saldo_inicial || 0);
+  const movPaga = Number(movRows[0]?.mov_paga || 0);
+  return {
+    banco_id: b.id,
+    banco_nome: b.nome,
+    banco_norm: bankNorm,
+    saldo_inicial: saldoInicial,
+    movimentacao_paga: Math.round(movPaga * 100) / 100,
+    saldo_sistema: Math.round((saldoInicial + movPaga) * 100) / 100,
+    limite: Number(b.limite || 0),
+    qtd_pagos: Number(movRows[0]?.qtd_pagos || 0),
+  };
+}
+
+// ─── POST /api?route=muse-auditar-saldo ─────────────────────────────────────
+// Corpo JSON: { banco, saldo_banco?, data_corte? }
+// Audita o saldo do banco dia a dia sem alterar nada (nunca lança ajuste silencioso).
+export function parseAuditarSaldoInput(body = {}) {
+  const banco = String(body.banco || '').trim() || null;
+  const dataCorte = body.data_corte ? String(body.data_corte).trim() : null;
+  const hasSaldoBanco = body.saldo_banco !== undefined && body.saldo_banco !== null && body.saldo_banco !== '';
+  const saldoBanco = hasSaldoBanco ? Math.round(Number(body.saldo_banco) * 100) / 100 : null;
+
+  const errors = [];
+  if (!banco) errors.push('banco é obrigatório');
+  if (dataCorte && !/^\d{4}-\d{2}-\d{2}$/.test(dataCorte)) errors.push('data_corte deve estar no formato YYYY-MM-DD');
+  if (hasSaldoBanco && !Number.isFinite(saldoBanco)) errors.push('saldo_banco deve ser um número válido');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { banco, dataCorte, saldoBanco } };
+}
+
+export async function handleMuseAuditarSaldo(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseAuditarSaldoInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    const bancoResolvido = await resolveBankNameMuse(d.banco, uid);
+    if (!bancoResolvido) return res.status(400).json({ error: 'Banco não encontrado.', banco_informado: d.banco });
+
+    const calc = await calcularSaldoBancoAte(uid, bancoResolvido, d.dataCorte);
+    if (!calc) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
+
+    const dateFilter = d.dataCorte ? sql`AND COALESCE(pagamento, vencimento) <= ${d.dataCorte}` : sql``;
+    const [diario, semConta, fechamentoAtivo] = await Promise.all([
+      sql`
+        SELECT
+          TO_CHAR(COALESCE(pagamento, vencimento), 'YYYY-MM-DD') AS data,
+          ROUND(SUM(CASE
+            WHEN tipo = 'RECEITA' THEN (valor + COALESCE(juros, 0))
+            WHEN tipo = 'DESPESA' THEN -(valor + COALESCE(juros, 0))
+            WHEN tipo = 'TRANSFERENCIA' THEN valor
+            ELSE -(valor + COALESCE(juros, 0))
+          END)::numeric, 2) AS liquido_dia,
+          COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE uid = ${uid} AND deleted_at IS NULL AND status = 'PAGO'
+          AND REGEXP_REPLACE(UPPER(COALESCE(banco, '')), '[^A-Z0-9]', '', 'g') = ${calc.banco_norm}
+          ${dateFilter}
+        GROUP BY 1
+        ORDER BY 1 DESC
+        LIMIT 31
+      `,
+      sql`
+        SELECT COUNT(*)::int AS qtd
+        FROM transactions
+        WHERE uid = ${uid} AND deleted_at IS NULL AND status = 'PAGO' AND tipo != 'TRANSFERENCIA'
+          AND conta_contabil_id IS NULL
+          AND REGEXP_REPLACE(UPPER(COALESCE(banco, '')), '[^A-Z0-9]', '', 'g') = ${calc.banco_norm}
+          ${dateFilter}
+      `,
+      sql`
+        SELECT id, TO_CHAR(data_corte, 'YYYY-MM-DD') AS data_corte, saldo_banco::numeric, saldo_sistema::numeric, diferenca::numeric, fechado_por, fechado_em
+        FROM fechamentos_bancarios
+        WHERE banco_norm = ${calc.banco_norm} AND status = 'FECHADO'
+        ORDER BY data_corte DESC
+        LIMIT 1
+      `,
+    ]);
+
+    const diferenca = d.saldoBanco !== null
+      ? Math.round((d.saldoBanco - calc.saldo_sistema) * 100) / 100
+      : null;
+
+    return res.status(200).json({
+      ok: true,
+      banco: calc.banco_nome,
+      data_referencia: d.dataCorte || new Date().toISOString().slice(0, 10),
+      saldo_sistema: calc.saldo_sistema,
+      saldo_banco_informado: d.saldoBanco,
+      diferenca,
+      bateu: diferenca !== null ? Math.abs(diferenca) <= 0.01 : null,
+      qtd_lancamentos_pagos: calc.qtd_pagos,
+      sem_conta_contabil: Number(semConta[0]?.qtd || 0),
+      fechamento_ativo: fechamentoAtivo[0] || null,
+      movimentacao_diaria: diario.reverse(),
+    });
+  } catch (e) {
+    console.error('[muse-auditar-saldo] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao auditar saldo do banco.' });
+  }
+}
+
+// ─── POST /api?route=muse-fechar-banco ──────────────────────────────────────
+// Corpo JSON: { banco, data_corte, saldo_banco, observacao?, confirmacao?, codigo_confirmacao? }
+// Fecha o banco até data_corte com trava real no Postgres (bloqueia retroativos em Site, Muse e Telegram).
+export function parseFecharBancoInput(body = {}) {
+  const banco = String(body.banco || '').trim() || null;
+  const dataCorte = String(body.data_corte || '').trim() || null;
+  const saldoBanco = body.saldo_banco !== undefined && body.saldo_banco !== null && body.saldo_banco !== ''
+    ? Math.round(Number(body.saldo_banco) * 100) / 100
+    : null;
+  const observacao = body.observacao ? String(body.observacao).trim().slice(0, 300) : null;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!banco) errors.push('banco é obrigatório');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataCorte || '')) errors.push('data_corte deve estar no formato YYYY-MM-DD');
+  if (saldoBanco === null || !Number.isFinite(saldoBanco)) errors.push('saldo_banco é obrigatório (número)');
+  if (confirmacao && !codigoConfirmacao) errors.push('codigo_confirmacao é obrigatório quando confirmacao=true');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { banco, dataCorte, saldoBanco, observacao, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseFecharBanco(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseFecharBancoInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    const bancoResolvido = await resolveBankNameMuse(d.banco, uid);
+    if (!bancoResolvido) return res.status(400).json({ error: 'Banco não encontrado.', banco_informado: d.banco });
+
+    const calc = await calcularSaldoBancoAte(uid, bancoResolvido, d.dataCorte);
+    if (!calc) return res.status(404).json({ error: 'Conta bancária não encontrada.' });
+
+    const diferenca = Math.round((d.saldoBanco - calc.saldo_sistema) * 100) / 100;
+    const payloadHash = computePayloadHash({
+      banco: calc.banco_nome,
+      data_corte: d.dataCorte,
+      saldo_banco: d.saldoBanco,
+      saldo_sistema: calc.saldo_sistema,
+    });
+
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      const alvo = {
+        banco: calc.banco_nome,
+        data_corte: d.dataCorte,
+        saldo_banco: d.saldoBanco,
+        saldo_sistema: calc.saldo_sistema,
+        diferenca,
+        observacao: d.observacao,
+      };
+      await salvarAcaoPendente(codigo, 'muse-fechar-banco', alvo, null, payloadHash);
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: Math.abs(diferenca) > 0.01
+          ? `Atenção: há diferença de R$ ${diferenca.toFixed(2)} entre o banco e o sistema. Confirme apenas se deseja fechar assim mesmo.`
+          : 'Saldo conferido no centavo! Confirme o fechamento para travar alterações retroativas neste banco.',
+        codigo_confirmacao: codigo,
+        alvo,
+      });
+    }
+
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao, payloadHash);
+    if (pendente?.mismatch) {
+      return res.status(400).json({ error: 'O saldo ou a data mudaram desde a prévia. Gere uma nova confirmação.' });
+    }
+    if (!pendente || pendente.acao !== 'muse-fechar-banco') {
+      return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+    }
+
+    const ins = await sql`
+      INSERT INTO fechamentos_bancarios (uid, banco_nome, banco_norm, data_corte, saldo_banco, saldo_sistema, diferenca, status, fechado_por, observacao)
+      VALUES (${uid}, ${calc.banco_nome}, ${calc.banco_norm}, ${d.dataCorte}, ${d.saldoBanco}, ${calc.saldo_sistema}, ${diferenca}, 'FECHADO', ${req.isMuseAuth ? 'muse' : uid}, ${d.observacao})
+      RETURNING id, banco_nome, TO_CHAR(data_corte, 'YYYY-MM-DD') AS data_corte, saldo_banco::numeric, saldo_sistema::numeric, diferenca::numeric, status, fechado_por, fechado_em
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_novos)
+        VALUES (${uid}, 'MUSE_FECHAR_BANCO', 'fechamentos_bancarios', ${String(ins[0].id)}, ${JSON.stringify(ins[0])})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-fechar-banco] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(201).json({ ok: true, fechamento: ins[0] });
+  } catch (e) {
+    console.error('[muse-fechar-banco] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao fechar período bancário.' });
+  }
+}
+
+// ─── POST /api?route=muse-reabrir-banco ─────────────────────────────────────
+// Corpo JSON: { banco, motivo, confirmacao?, codigo_confirmacao? }
+// Reabre o fechamento ativo de um banco, exigindo motivo e auditoria.
+export function parseReabrirBancoInput(body = {}) {
+  const banco = String(body.banco || '').trim() || null;
+  const motivo = String(body.motivo || '').trim().slice(0, 300);
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!banco) errors.push('banco é obrigatório');
+  if (!motivo || motivo.length < 5) errors.push('motivo é obrigatório (mínimo 5 caracteres)');
+  if (confirmacao && !codigoConfirmacao) errors.push('codigo_confirmacao é obrigatório quando confirmacao=true');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { banco, motivo, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseReabrirBanco(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseReabrirBancoInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    const bancoResolvido = await resolveBankNameMuse(d.banco, uid);
+    if (!bancoResolvido) return res.status(400).json({ error: 'Banco não encontrado.', banco_informado: d.banco });
+    const bankNorm = bancoResolvido.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    const ativos = await sql`
+      SELECT id, banco_nome, TO_CHAR(data_corte, 'YYYY-MM-DD') AS data_corte, saldo_banco::numeric, status
+      FROM fechamentos_bancarios
+      WHERE banco_norm = ${bankNorm} AND status = 'FECHADO'
+      ORDER BY data_corte DESC
+    `;
+    if (ativos.length === 0) {
+      return res.status(404).json({ error: `O banco ${bancoResolvido} não possui período fechado ativo.` });
+    }
+
+    const payloadHash = computePayloadHash({ banco: bancoResolvido, ids: ativos.map((a) => a.id), motivo: d.motivo });
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-reabrir-banco', { banco: bancoResolvido, motivo: d.motivo, fechamentos: ativos }, ativos, payloadHash);
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: `Confirme a reabertura do banco ${bancoResolvido} (fechado até ${ativos[0].data_corte}). Reenvie com confirmacao=true e codigo_confirmacao.`,
+        codigo_confirmacao: codigo,
+        alvo: { banco: bancoResolvido, fechado_ate: ativos[0].data_corte, motivo: d.motivo },
+      });
+    }
+
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao, payloadHash);
+    if (pendente?.mismatch) {
+      return res.status(400).json({ error: 'Os dados de reabertura mudaram desde a prévia. Gere uma nova confirmação.' });
+    }
+    if (!pendente || pendente.acao !== 'muse-reabrir-banco') {
+      return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+    }
+
+    const upd = await sql`
+      UPDATE fechamentos_bancarios
+      SET status = 'REABERTO',
+          reaberto_por = ${req.isMuseAuth ? 'muse' : uid},
+          reaberto_em = NOW(),
+          motivo_reabertura = ${d.motivo}
+      WHERE banco_norm = ${bankNorm} AND status = 'FECHADO'
+      RETURNING id, banco_nome, TO_CHAR(data_corte, 'YYYY-MM-DD') AS data_corte, status, reaberto_por, reaberto_em, motivo_reabertura
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_REABRIR_BANCO', 'fechamentos_bancarios', ${String(upd[0]?.id || bankNorm)}, ${JSON.stringify(ativos)}, ${JSON.stringify(upd)})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-reabrir-banco] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(200).json({ ok: true, reabertos: upd });
+  } catch (e) {
+    console.error('[muse-reabrir-banco] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao reabrir período bancário.' });
   }
 }

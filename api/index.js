@@ -85,10 +85,11 @@ export default async function handler(req, res) {
   const museWriteRoutes = new Set([
     'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento',
     'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor', 'muse-baixar-lote',
-    'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar',
+    'muse-estornar-baixa', 'muse-auditar-saldo', 'muse-fechar-banco', 'muse-reabrir-banco',
+    'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar', 'importar-extrato-desfazer',
   ]);
   const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato']);
-  const extratoHybridRoutes = new Set(['importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar']);
+  const extratoHybridRoutes = new Set(['importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar', 'importar-extrato-desfazer']);
   const hasMuseHeader = Boolean(req.headers['x-muse-token']) || (
     String(req.headers.authorization || '').startsWith('Bearer ') &&
     process.env.MUSE_API_TOKEN &&
@@ -453,9 +454,14 @@ export default async function handler(req, res) {
         case 'muse-excluir-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseExcluirLancamento(req, res); }
         case 'muse-criar-fornecedor': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarFornecedor(req, res); }
         case 'muse-baixar-lote': { const m = await import('./_handlers/muse.js'); return m.handleMuseBaixaLote(req, res); }
+        case 'muse-estornar-baixa': { const m = await import('./_handlers/muse.js'); return m.handleMuseEstornarBaixa(req, res); }
+        case 'muse-auditar-saldo': { const m = await import('./_handlers/muse.js'); return m.handleMuseAuditarSaldo(req, res); }
+        case 'muse-fechar-banco': { const m = await import('./_handlers/muse.js'); return m.handleMuseFecharBanco(req, res); }
+        case 'muse-reabrir-banco': { const m = await import('./_handlers/muse.js'); return m.handleMuseReabrirBanco(req, res); }
         case 'importar-extrato-previa': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoPrevia(req, res); }
         case 'importar-extrato-responder': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoResponder(req, res); }
         case 'importar-extrato-confirmar': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoConfirmar(req, res); }
+        case 'importar-extrato-desfazer': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoDesfazer(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }

@@ -56,25 +56,43 @@ const GROUP_ACCOUNT_PATTERNS = [
     bancoNome: 'BB Cei',
     cnpjs: ['04571721000102'],
     contaFragmentos: ['000042617', '42617'],
-    nomes: ['CENTRO E ITAQUIRAI', 'CENTRO EDUCACIONAL', 'CENTRO E ITAQUIRA'],
+    nomes: [
+      'CENTRO EDUCACIONAL DE ITAQUIRAI',
+      'CENTRO E ITAQUIRAI',
+      'CENTRO EDUCACIONAL',
+      'CENTRO E ITAQUIRA',
+    ],
   },
   {
     bancoNome: 'BB FACEMS',
     cnpjs: ['08645287000119'],
     contaFragmentos: ['000040151', '40151'],
-    nomes: ['FACULDADE C E M G', 'FACULDADE CEMG', 'FACEMS'],
+    nomes: [
+      'FACULDADE CONESUL DO ESTADO DO MATO GROSSO DO SUL',
+      'FACULDADE CONESUL',
+      'FACULDADE C E M G',
+      'FACULDADE CEMG',
+      'FACEMS',
+    ],
   },
   {
     bancoNome: 'BB UNOPAR',
     cnpjs: ['36167869000172'],
     contaFragmentos: ['000045893', '45893'],
-    nomes: ['INSTITUTO C EDUCACAO', 'INSTITUTO C EDUCA'],
+    nomes: [
+      'INSTITUTO CAMACHO DE EDUCACAO',
+      'INSTITUTO C EDUCACAO',
+      'INSTITUTO C EDUCA',
+    ],
   },
   {
     bancoNome: 'Sicredi CN',
     cnpjs: ['24227497000143'],
     contaFragmentos: ['000034429', '34429'],
-    nomes: ['COLEGIO NAVIRAI'],
+    nomes: [
+      'COLEGIO NAVIRAI LTDA',
+      'COLEGIO NAVIRAI',
+    ],
   },
 ];
 
