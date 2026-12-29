@@ -286,6 +286,28 @@ export async function handleMuseCriarLancamento(req, res) {
       });
     }
 
+    // 3b. Trava anti-duplicidade de boleto pendente: quando cria despesa genérica SEM numero_boleto,
+    // verifica se já existe boleto PENDENTE do mesmo fornecedor e valor (±20 dias) para obrigar muse-baixar-lancamento.
+    if (!d.numeroBoleto && !req.body?.forcar_novo) {
+      const pendExist = await sql`
+        SELECT id, fornecedor, descricao, empresa, numero_boleto, valor::numeric AS valor,
+               TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+        FROM transactions
+        WHERE uid = ${uid} AND deleted_at IS NULL AND status != 'PAGO' AND pagamento IS NULL AND tipo = 'DESPESA'
+          AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${fornecedorFinal}))
+          AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2)
+          AND ABS(vencimento - ${d.vencimento}::date) <= 20
+        ORDER BY ABS(vencimento - ${d.vencimento}::date) ASC
+        LIMIT 5
+      `;
+      if (pendExist.length > 0) {
+        return res.status(409).json({
+          error: 'Já existe lançamento PENDENTE com este fornecedor e valor. Use muse-baixar-lancamento no ID existente em vez de criar outro (ou informe numero_boleto / forcar_novo=true se for um boleto diferente).',
+          pendentes_existentes: pendExist,
+        });
+      }
+    }
+
     // 4. Grava (marcando que foi o Muse) e registra auditoria.
     const rows = await sql`
       INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, conta_contabil_id, numero_boleto, banco, created_by)

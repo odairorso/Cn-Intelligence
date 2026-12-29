@@ -1524,6 +1524,34 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
       ? String(args.numero_boleto).trim().slice(0, 120)
       : null;
 
+    // Trava anti-duplicidade de boleto: se está criando como PAGO (ou sem numero_boleto),
+    // verifica se já existe título PENDENTE com o mesmo fornecedor + valor (±20 dias) para obrigar BAIXA em vez de criar outro!
+    if (status === 'PAGO' && fornecedor && valor > 0 && /^\d{4}-\d{2}-\d{2}$/.test(vencimento)) {
+      const pendExist = await safeQuery(sql`
+        SELECT id, fornecedor, descricao, empresa, numero_boleto, valor::numeric AS valor,
+               TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+        FROM transactions
+        WHERE ${isAdmin ? sql`(uid = ${uid} OR uid IS NULL)` : sql`uid = ${uid}`}
+          AND deleted_at IS NULL
+          AND status != 'PAGO'
+          AND pagamento IS NULL
+          AND tipo = ${tipo}
+          AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${fornecedor}))
+          AND ROUND(valor::numeric, 2) = ROUND(${valor}::numeric, 2)
+          AND ABS(vencimento - ${vencimento}::date) <= 20
+        ORDER BY ABS(vencimento - ${vencimento}::date) ASC
+        LIMIT 5
+      `, []);
+      if (pendExist.length > 0) {
+        return {
+          ok: false,
+          pendente_existente: true,
+          error: `ATENÇÃO: Já existe ${pendExist.length} lançamento(s) PENDENTE(s) de ${fornecedor} no valor de R$ ${valor.toFixed(2)}! Em vez de criar um lançamento novo, use baixar_lancamento passando o id do boleto existente.`,
+          candidatos_pendentes: pendExist,
+        };
+      }
+    }
+
     // Empresa: resolve para o valor canônico. Se não identificar, NÃO assume "CN" — pede.
     let empresa = null;
     if (args.empresa && String(args.empresa).trim()) {
@@ -2522,7 +2550,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
             ]
           : currentPrompt;
 
-        const callTimeout = remainingBudget(media?.dataBase64 ? 14000 : (geminiThinkingBudget > 0 ? 14000 : 10000));
+        const callTimeout = remainingBudget(media?.dataBase64 ? 24000 : (geminiThinkingBudget > 0 ? 14000 : 10000));
         const resp = await generateWithTimeout(modelName, contentsPayload, baseConfig, callTimeout);
 
         const fnCalls = resp?.functionCalls || [];
