@@ -564,9 +564,9 @@ export async function handleMuseTransferenciaBancos(req, res) {
   const d = parsed.data;
 
   try {
-    // Resolve nomes dos bancos no servidor
-    const bancoOrigemRes = await resolveBankName(d.bancoOrigem);
-    const bancoDestinoRes = await resolveBankName(d.bancoDestino);
+    // Resolve nomes dos bancos no servidor (igual ao bot do Telegram)
+    const bancoOrigemRes = await resolveBankNameMuse(d.bancoOrigem);
+    const bancoDestinoRes = await resolveBankNameMuse(d.bancoDestino);
     if (!bancoOrigemRes) return res.status(400).json({ error: 'Banco de origem não encontrado.', banco_origem: d.bancoOrigem });
     if (!bancoDestinoRes) return res.status(400).json({ error: 'Banco de destino não encontrado.', banco_destino: d.bancoDestino });
 
@@ -597,7 +597,6 @@ export async function handleMuseTransferenciaBancos(req, res) {
     }
 
     // Cria os dois lançamentos tipo TRANSFERENCIA (saída na origem, entrada no destino)
-    const hoje = new Date().toISOString().slice(0, 10);
     const dadosOrigem = {
       uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaFinal,
       vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
