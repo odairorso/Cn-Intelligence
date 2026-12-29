@@ -702,6 +702,18 @@ const WRITE_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'criar_fornecedor',
+    description: 'Cadastra um novo fornecedor/pagador na tabela Fornecedores (suppliers). APENAS administradores e SOMENTE quando o usuário autorizar explicitamente criar/cadastrar aquele fornecedor.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        nome: { type: Type.STRING, description: 'Nome do fornecedor/pagador a cadastrar (ex: TOPO BURGER).' },
+        cnpj: { type: Type.STRING, description: 'CPF ou CNPJ opcional (se constar no extrato/boleto).' },
+      },
+      required: ['nome'],
+    },
+  },
+  {
     name: 'responder_extrato_importacao',
     description: 'Registra as respostas e correções do Odair sobre dúvidas de uma sessão de importação de extrato OFX/PDF (ex: escolher fornecedor cadastrado, conta contábil, empresa, ou ignorar linha). Nunca cria fornecedor/conta inexistente.',
     parameters: {
@@ -1840,6 +1852,42 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
     return { ok: true, qtd_excluidos: deleted.length, excluidos: deleted };
   }
 
+  if (name === 'criar_fornecedor') {
+    if (!isAdmin) return { ok: false, error: 'Apenas administradores podem cadastrar fornecedores.' };
+    const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const autorizou = /\b(pode criar|pode cadastrar|cria\w*\s+(o\s+)?fornecedor|cadastr\w*\s+(o\s+)?fornecedor|sim|confirma)\b/.test(normMsg);
+    if (!autorizou) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'BLOQUEADO: NADA FOI CADASTRADO. Peça autorização explícita ao usuário antes de cadastrar um fornecedor novo.',
+      };
+    }
+    const nome = String(args.nome || '').trim().slice(0, 200);
+    const cnpj = args.cnpj ? String(args.cnpj).trim().slice(0, 32) : null;
+    if (!nome || nome.length < 2) return { ok: false, error: 'Nome do fornecedor é obrigatório.' };
+
+    const existente = await safeQuery(sql`
+      SELECT id, nome, cnpj FROM suppliers
+      WHERE lower(immutable_unaccent(nome)) = lower(immutable_unaccent(${nome}))
+      LIMIT 1
+    `, []);
+    if (existente.length > 0) {
+      return { ok: true, ja_existia: true, fornecedor: existente[0] };
+    }
+
+    const rows = await sql`
+      INSERT INTO suppliers (uid, nome, cnpj)
+      VALUES (${uid}, ${nome}, ${cnpj})
+      RETURNING id, nome, cnpj`;
+    await safeQuery(sql`
+      INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+      VALUES (${uid}, 'AI_CREATE', 'suppliers', ${String(rows[0].id)}, NULL, ${JSON.stringify(rows[0])})
+    `, []);
+    invalidateSnapshotCache(uid);
+    return { ok: true, fornecedor: rows[0] };
+  }
+
   if (name === 'responder_extrato_importacao') {
     if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode responder importação de extrato.' };
     const sessionId = String(args.session_id || pendingAction?.session_id || '').trim();
@@ -2126,7 +2174,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     ...READ_TOOL_DECLARATIONS,
     ...WRITE_TOOL_DECLARATIONS.filter((fn) => {
       if (role === 'consulta') return false;
-      if (fn.name === 'criar_conta_contabil' || fn.name === 'criar_centro_custo' || fn.name === 'excluir_lancamento') return isAdmin;
+      if (fn.name === 'criar_conta_contabil' || fn.name === 'criar_centro_custo' || fn.name === 'excluir_lancamento' || fn.name === 'criar_fornecedor') return isAdmin;
       return true;
     }),
   ];
