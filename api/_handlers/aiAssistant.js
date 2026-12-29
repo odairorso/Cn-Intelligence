@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -583,6 +584,26 @@ const WRITE_TOOL_DECLARATIONS = [
         juros: { type: Type.NUMBER, description: 'Juros (positivo) ou desconto (negativo) opcional. Padrão 0.' },
       },
       required: ['banco', 'data_pagamento'],
+    },
+  },
+  {
+    name: 'baixar_em_lote',
+    description: 'Dá baixa em VÁRIOS lançamentos em aberto (PENDENTE/VENCIDO) de uma só vez, agrupando-os em 1 única linha consolidada no Extrato da aba Bancos (via lote_pagamento_id — ideal para folha, férias e 13º pagos em 1 débito único no banco). O servidor confere automaticamente a soma exata contra `valor_esperado_lote` para nunca baixar com valor errado!',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        ids: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Lista de UUIDs dos lançamentos em aberto a baixar juntos (2 a 50 itens).',
+        },
+        banco: { type: Type.STRING, description: 'Nome do banco onde foi pago (ex: BB Cei, Sicredi CN).' },
+        data_pagamento: { type: Type.STRING, description: 'Data do pagamento no formato YYYY-MM-DD (ex: 2026-12-18).' },
+        valor_esperado_lote: { type: Type.NUMBER, description: 'Valor exato do débito no extrato bancário (ex: 1322.34). O backend valida se a soma real dos IDs bate até o centavo!' },
+        agrupar_no_extrato: { type: Type.BOOLEAN, description: 'Se true (padrão), agrupa todos em 1 saída única no extrato do banco.' },
+        descricao_lote: { type: Type.STRING, description: 'Descrição curta da linha agrupada no extrato (ex: 1/3 FERIAS POLO ITAQUIRAI).' },
+      },
+      required: ['ids', 'banco', 'data_pagamento'],
     },
   },
   {
@@ -1852,6 +1873,118 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
     return { ok: true, qtd_excluidos: deleted.length, excluidos: deleted };
   }
 
+  if (name === 'baixar_em_lote') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode dar baixa em lote.' };
+    const banco = await resolveBankName(args.banco);
+    const dataPag = String(args.data_pagamento || '').trim();
+    if (!banco) return { ok: false, error: 'Banco não encontrado. Use um banco ativo (ex: BB Cei, Sicredi CN).' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPag)) return { ok: false, error: 'Data de pagamento inválida. Use YYYY-MM-DD.' };
+
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const rawIds = (Array.isArray(args.ids) ? args.ids : [])
+      .map((x) => String(x || '').trim())
+      .filter((x) => uuidRe.test(x));
+    const pendingIds =
+      rawIds.length === 0 && pendingAction?.action === 'baixa' && Array.isArray(pendingAction.transaction_ids)
+        ? pendingAction.transaction_ids.filter((x) => uuidRe.test(String(x || '')))
+        : [];
+    const uniqueIds = [...new Set([...rawIds, ...pendingIds])].slice(0, 50);
+    if (uniqueIds.length < 2) {
+      return { ok: false, error: 'Informe pelo menos 2 UUIDs válidos em `ids` (use buscar_lancamentos para pegar os IDs dos títulos pendentes).' };
+    }
+
+    const scopeSql = isAdmin
+      ? sql`(uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL`
+      : sql`uid = ${uid} AND deleted_at IS NULL`;
+
+    const targets = [];
+    for (const tid of uniqueIds) {
+      const rows = await safeQuery(
+        sql`SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, status, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+            FROM transactions WHERE id = ${tid} AND ${scopeSql} AND status != 'PAGO' AND pagamento IS NULL`,
+        []
+      );
+      if (rows.length > 0) targets.push(rows[0]);
+    }
+    if (targets.length === 0) {
+      return { ok: false, error: 'Nenhum lançamento em aberto encontrado com os IDs informados.' };
+    }
+
+    const totalLote = Math.round(targets.reduce((acc, t) => acc + Number(t.valor || 0), 0) * 100) / 100;
+    const valorEsperado = args.valor_esperado_lote !== undefined && args.valor_esperado_lote !== null && args.valor_esperado_lote !== ''
+      ? Math.round(Number(args.valor_esperado_lote) * 100) / 100
+      : null;
+    if (valorEsperado !== null && Number.isFinite(valorEsperado) && Math.abs(totalLote - valorEsperado) > 0.01) {
+      const diff = Math.round((valorEsperado - totalLote) * 100) / 100;
+      return {
+        ok: false,
+        valor_nao_bate: true,
+        error: `SOMA NÃO BATE! Os ${targets.length} títulos selecionados somam R$ ${totalLote.toFixed(2)}, mas o valor esperado do extrato é R$ ${valorEsperado.toFixed(2)} (diferença de R$ ${diff.toFixed(2)}). Verifique se faltou incluir outros títulos pendentes (ex: outra quinzena/parcela).`,
+        soma_real: totalLote,
+        valor_esperado: valorEsperado,
+        diferenca: diff,
+        alvos: targets,
+      };
+    }
+
+    const agrupar = args.agrupar_no_extrato !== false;
+    const descLote = String(args.descricao_lote || `Pagamento em lote (${targets.length} itens)`).trim().slice(0, 160);
+
+    if (!hasExplicitUserWriteConfirmation(userMessage, 'baixa', pendingAction)) {
+      await savePendingAction(chatId, {
+        action: 'baixa',
+        transaction_ids: targets.map((t) => t.id),
+        banco,
+        data_pagamento: dataPag,
+        total_lote: totalLote,
+      });
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'BLOQUEADO: NADA FOI BAIXADO. Mostre os itens, a soma real e o banco, e peça confirmação explícita antes de baixar em lote.',
+        alvos: targets,
+        total_lote: totalLote,
+      };
+    }
+
+    const loteId = agrupar ? crypto.randomUUID() : null;
+    const baixados = [];
+    for (const t of targets) {
+      const upd = await sql`
+        UPDATE transactions
+        SET status = 'PAGO',
+            pagamento = ${dataPag},
+            banco = ${banco},
+            lote_pagamento_id = ${loteId},
+            lote_pagamento_descricao = ${agrupar ? descLote : null},
+            paid_at = NOW(),
+            updated_at = NOW(),
+            updated_by = ${uid}
+        WHERE id = ${t.id} AND deleted_at IS NULL AND status != 'PAGO'
+        RETURNING id, fornecedor, descricao, empresa, valor, status, banco, lote_pagamento_id, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`;
+      if (upd.length > 0) baixados.push(upd[0]);
+    }
+
+    await safeQuery(sql`
+      INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+      VALUES (${uid}, 'AI_BATCH_PAY', 'transactions', ${String(loteId || baixados[0]?.id || 'lote')}, ${JSON.stringify(targets)}, ${JSON.stringify({ lote_pagamento_id: loteId, descricao_lote: descLote, total_lote: totalLote, banco, data_pagamento: dataPag, qtd: baixados.length })})
+    `, []);
+
+    await clearPendingAction(chatId);
+    invalidateSnapshotCache(uid);
+    return {
+      ok: true,
+      qtd_baixados: baixados.length,
+      total_lote: totalLote,
+      agrupado_no_extrato: agrupar,
+      lote_pagamento_id: loteId,
+      descricao_lote: agrupar ? descLote : null,
+      banco,
+      data_pagamento: dataPag,
+      itens: baixados,
+    };
+  }
+
   if (name === 'criar_fornecedor') {
     if (!isAdmin) return { ok: false, error: 'Apenas administradores podem cadastrar fornecedores.' };
     const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -2144,7 +2277,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
     '5. ANÁLISES E TOTAIS: `buscar_lancamentos` já retorna `resumo` (total, receitas, despesas, pago, em aberto), `por_empresa`, `por_conta` (por categoria/conta contábil) e `por_mes` (evolução mensal). Use esses campos para rankings, "quanto gastei por categoria", "como evoluiu mês a mês" e comparações — não invente totais somando de cabeça itens da lista quando o campo agregado existe. Para comparativo entre meses/empresas e DRE use `comparar_periodos_dre`. Você pode chamar mais de uma ferramenta na mesma resposta quando precisar de dados diferentes (ex: total por categoria + lista de vencidos).',
     '6. SALDO DE BANCOS: sempre use o campo `saldo_atual` (e opcionalmente `limite` / `disponivel_com_limite`) de `bancosAtivos` no snapshot — ele já traz o saldo real de hoje calculado com todas as movimentações pagas, igual à aba Bancos do sistema!',
     '7. RELATÓRIO PDF: SOMENTE chame `gerar_relatorio_pdf` quando o usuário pedir explicitamente para gerar/enviar um PDF. IMPORTANTE: se ele pedir PDF logo após uma consulta no histórico (ex: "faz relatório em pdf?"), REUTILIZE EXATAMENTE os mesmos filtros da consulta anterior (`data_inicio`, `data_fim`, `empresa`, `conta_contabil`, `termo`, `status`) para não gerar o ano inteiro por engano!',
-    '8. BAIXA, LANÇAMENTO, EDIÇÃO, EXCLUSÃO E ESTORNO: você TEM ferramentas reais para dar baixa (`baixar_lancamento`), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!), EXCLUIR lançamentos em aberto (`excluir_lancamento` — exclusão lógica segura com auditoria, ideal para remover duplicidades; aceita vários UUIDs de uma vez em `ids`, mas exige confirmação explícita e bloqueia títulos já PAGOS) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa, editar ou excluir um lançamento em aberto! Para trocar a empresa de um lançamento, use `editar_lancamento` com `nova_empresa` — NUNCA exclua e recrie o lançamento. Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Ao localizar um lançamento para baixar/editar/estornar, passe SEMPRE `fornecedor` + `valor` + `vencimento` juntos quando houver vários títulos do mesmo fornecedor (ex: 3 boletos Hapvida) — e se a ferramenta retornar `candidatos`, mostre cada candidato com EMPRESA e VENCIMENTO e pergunte qual, em vez de chutar. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. NUNCA afirme que um lançamento "foi excluído" por conta própria: só afirme exclusão se a ferramenta retornar `soft_deleted: true` ou `excluir_lancamento` retornar `ok: true`; se retornar `notFound`, diga apenas que não localizou e peça fornecedor, valor e vencimento. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!", "✅ Excluído!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
+    '8. BAIXA, LANÇAMENTO, EDIÇÃO, EXCLUSÃO E ESTORNO: você TEM ferramentas reais para dar baixa individual (`baixar_lancamento`), dar BAIXA EM LOTE AGRUPADO no extrato (`baixar_em_lote` — use para folha, férias e 13º pagos em 1 débito único no banco, SEMPRE passando `valor_esperado_lote` para o servidor conferir a soma exata e nunca errar conta de cabeça!), lançar novos recebimentos/pagamentos (`criar_lancamento`), EDITAR lançamentos existentes (`editar_lancamento` — inclusive trocar empresa, valor, vencimento, descrição, conta contábil e nº do boleto!), EXCLUIR lançamentos em aberto (`excluir_lancamento` — exclusão lógica segura com auditoria, ideal para remover duplicidades; aceita vários UUIDs de uma vez em `ids`, mas exige confirmação explícita e bloqueia títulos já PAGOS) e desfazer baixa (`estornar_baixa`). NUNCA diga que não consegue trocar a empresa, editar ou excluir um lançamento em aberto! Para trocar a empresa de um lançamento, use `editar_lancamento` com `nova_empresa` — NUNCA exclua e recrie o lançamento. Quando o usuário confirmar uma baixa na segunda mensagem (ex: "sim conta sicredi dia 16"), chame `baixar_lancamento` passando `fornecedor`, `valor`, `banco` e `data_pagamento`. Ao localizar um lançamento para baixar/editar/estornar, passe SEMPRE `fornecedor` + `valor` + `vencimento` juntos quando houver vários títulos do mesmo fornecedor (ex: 3 boletos Hapvida) — e se a ferramenta retornar `candidatos`, mostre cada candidato com EMPRESA e VENCIMENTO e pergunte qual, em vez de chutar. Se o usuário não citou o ano na data (ex: "dia 16"), use o mês/ano atual de `hoje`. NUNCA afirme que um lançamento "foi excluído" por conta própria: só afirme exclusão se a ferramenta retornar `soft_deleted: true` ou `excluir_lancamento` retornar `ok: true`; se retornar `notFound`, diga apenas que não localizou e peça fornecedor, valor e vencimento. REGRA DE OURO: NUNCA diga "✅ Lançado!", "✅ Pago!", "✅ Excluído!" ou "✅ Atualizado!" se a ferramenta retornou `ok: false` ou `blocked_by_guard: true` — se foi bloqueado, NADA foi gravado no banco; avise e peça confirmação objetiva.',
     '9. MÍDIA (ÁUDIO E FOTO/PDF DE BOLETO): se receber um ÁUDIO, entenda o pedido falado e execute a consulta ou ação normalmente. Se receber uma FOTO ou PDF de boleto/conta, extraia Fornecedor, Descrição, Valor, Vencimento, Empresa sugerida e Conta Contábil sugerida; se o usuário NÃO disse explicitamente "lança direto" na legenda, mostre os dados extraídos e peça confirmação ("Posso lançar? Informe se já está pago ou pendente e a empresa"). Se na mensagem seguinte ele confirmar ("sim", "pode lançar"), chame `criar_lancamento` imediatamente!',
     '10. DRE E ANOMALIAS: use `comparar_periodos_dre` para comparativos entre meses/empresas e `detectar_anomalias` quando perguntarem por gastos fora do padrão, alertas ou boletos duplicados.',
     '11. INTELIGÊNCIA E QUALIDADE: antes de responder, verifique se os números fecham e se você realmente respondeu ao que foi pedido. Se a pergunta for ambígua ou houver mais de um lançamento/fornecedor possível, apresente os candidatos e faça 1 pergunta curta de confirmação em vez de chutar. Sempre que útil, acrescente uma observação prática curta (ex: total vencido, próximo vencimento, maior fornecedor, alerta de duplicidade). Não explique seu raciocínio interno; entregue o resultado.',
