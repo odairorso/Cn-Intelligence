@@ -610,14 +610,15 @@ export async function handleMuseTransferenciaBancos(req, res) {
     }
 
     // Cria os dois lançamentos tipo TRANSFERENCIA (saída na origem, entrada no destino)
+    // Saída grava valor negativo para cálculo de saldo correto (negativo = saída)
     const dadosOrigem = {
       uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaOrigemRes,
-      vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
+      vencimento: d.dataTransferencia, valor: -Math.abs(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoOrigemRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
     const dadosDestino = {
       uid, fornecedor, descricao: `${d.descricao} - entrada de ${bancoOrigemRes}`, empresa: empresaDestinoRes,
-      vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
+      vencimento: d.dataTransferencia, valor: Math.abs(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoDestinoRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
 
