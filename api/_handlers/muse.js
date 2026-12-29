@@ -346,7 +346,7 @@ export async function handleMuseBaixaLancamento(req, res) {
     const rows = await sql`
       SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, status, vencimento
       FROM transactions
-      WHERE uid = ${uid} AND ${sql`${where.join(sql` AND `)}`}
+      WHERE uid = ${uid} AND ${sql.join(where, sql` AND `)}
       LIMIT 1
     `;
     if (rows.length === 0) return res.status(404).json({ error: 'Lançamento em aberto não encontrado para dar baixa.' });
@@ -443,7 +443,7 @@ export async function handleMuseEditarLancamento(req, res) {
     const rows = await sql`
       SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, conta_contabil_id, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
       FROM transactions
-      WHERE uid = ${uid} AND ${sql`${where.join(sql` AND `)}`}
+      WHERE uid = ${uid} AND ${sql.join(where, sql` AND `)}
       LIMIT 1
     `;
     if (rows.length === 0) return res.status(404).json({ error: 'Lançamento não encontrado para edição.' });
