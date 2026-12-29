@@ -287,6 +287,20 @@ function gerarCodigoConfirmacao() {
   return crypto.randomBytes(8).toString('hex');
 }
 
+// Resolve nome do banco no servidor (igual ao bot do Telegram)
+async function resolveBankNameMuse(rawBank) {
+  const clean = String(rawBank || '').trim();
+  if (!clean) return null;
+  const rows = await sql`SELECT nome FROM banks WHERE uid = ${uid} AND ativo = true ORDER BY nome ASC`;
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const target = norm(clean);
+  const exact = rows.find((r) => norm(r.nome) === target);
+  if (exact) return exact.nome;
+  const partial = rows.filter((r) => norm(r.nome).includes(target) || target.includes(norm(r.nome)));
+  if (partial.length === 1) return partial[0].nome;
+  return null;
+}
+
 async function salvarAcaoPendente(codigo, acao, dadosNovos, dadosAntigos = null) {
   await sql`
     INSERT INTO muse_acoes_pendentes (codigo, acao, dados_novos, dados_antigos)
@@ -586,12 +600,12 @@ export async function handleMuseTransferenciaBancos(req, res) {
     const hoje = new Date().toISOString().slice(0, 10);
     const dadosOrigem = {
       uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaFinal,
-      vencimento: d.dataTransferencia, valor: ROUND_NUMBER(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
+      vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoOrigemRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
     const dadosDestino = {
       uid, fornecedor, descricao: `${d.descricao} - entrada de ${bancoOrigemRes}`, empresa: empresaFinal,
-      vencimento: d.dataTransferencia, valor: ROUND_NUMBER(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
+      vencimento: d.dataTransferencia, valor: d.valor, status: 'PAGO', tipo: 'TRANSFERENCIA',
       banco: bancoDestinoRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
 
