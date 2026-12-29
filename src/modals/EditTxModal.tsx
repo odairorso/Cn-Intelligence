@@ -667,6 +667,22 @@ const EditTxModal = ({ transaction, suppliers, banks, contasContabeis, centrosCu
             </div>
           )}
 
+          {transaction.comprovante_url && (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5">
+              <span className="text-xs font-bold text-emerald-300 truncate">
+                📄 Comprovante anexado: {transaction.comprovante_nome || 'Arquivo'}
+              </span>
+              <a
+                href={transaction.comprovante_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black uppercase transition"
+              >
+                Ver Comprovante
+              </a>
+            </div>
+          )}
+
           {saveError && (
             <p className="text-xs font-bold text-tertiary bg-tertiary/10 border border-tertiary/30 rounded-lg px-4 py-2">
               {saveError}

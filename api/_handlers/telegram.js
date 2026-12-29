@@ -1,6 +1,6 @@
 import { sql } from '../_db.js';
 import { safeEqual, handleError } from '../_utils.js';
-import { askCnFinancialAgent, clearPendingAction, savePendingAction } from './aiAssistant.js';
+import { askCnFinancialAgent, clearPendingAction, loadPendingAction, savePendingAction } from './aiAssistant.js';
 import { isOfxContent } from '../_lib/extratoOfx.js';
 import { extractRawPdfText, isExtratoPdfText } from '../_lib/extratoPdf.js';
 import { runExtratoPrevia } from './extratoImport.js';
@@ -54,9 +54,47 @@ function startTypingLoop(botToken, chatId, intervalMs = 4000) {
   return () => clearInterval(timer);
 }
 
-async function sendTelegramMessage(botToken, chatId, text) {
+async function answerCallbackQuery(botToken, callbackQueryId, text = '') {
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: callbackQueryId, text }),
+    });
+  } catch { /* ignore */ }
+}
+
+async function uploadComprovanteToStorage(dataBase64, fileName, mimeType) {
+  const supabaseUrl = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/$/, '');
+  const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey || !dataBase64) return null;
+  try {
+    const safeName = String(fileName || 'comprovante').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const objectPath = `${new Date().toISOString().slice(0, 10)}/${Date.now()}_${safeName}`;
+    const buf = Buffer.from(dataBase64, 'base64');
+    const resp = await fetch(`${supabaseUrl}/storage/v1/object/comprovantes/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+        'Content-Type': mimeType || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: buf,
+    });
+    if (!resp.ok) return null;
+    return `${supabaseUrl}/storage/v1/object/public/comprovantes/${objectPath}`;
+  } catch {
+    return null;
+  }
+}
+
+async function sendTelegramMessage(botToken, chatId, text, replyMarkup = null) {
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
-  for (const chunk of splitTelegramChunks(text, 3500)) {
+  const chunks = splitTelegramChunks(text, 3500);
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    const isLast = i === chunks.length - 1;
     const safeHtml = markdownToTelegramHtml(chunk);
     const useHtml = safeHtml.length <= 4096;
     const resp = await fetch(url, {
@@ -66,6 +104,7 @@ async function sendTelegramMessage(botToken, chatId, text) {
         chat_id: chatId,
         text: useHtml ? safeHtml : chunk.slice(0, 4000),
         ...(useHtml ? { parse_mode: 'HTML' } : {}),
+        ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
         disable_web_page_preview: true,
       }),
     });
@@ -77,6 +116,7 @@ async function sendTelegramMessage(botToken, chatId, text) {
         body: JSON.stringify({
           chat_id: chatId,
           text: plain,
+          ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
           disable_web_page_preview: true,
         }),
       }).catch(() => {});
@@ -195,13 +235,32 @@ export async function handleTelegramWebhook(req, res) {
         }
       }
     }
-    const msg = update.message || update.edited_message;
+    // Suporte a botões clicáveis (Inline Keyboard: ✅ Confirmar / ❌ Cancelar)
+    const cbq = update.callback_query;
+    const msg = cbq ? cbq.message : (update.message || update.edited_message);
     if (!msg || !msg.chat?.id) {
       return res.status(200).json({ ok: true });
     }
 
     const chatId = String(msg.chat.id);
-    const text = String(msg.text || msg.caption || '').trim();
+    let text = cbq ? '' : String(msg.text || msg.caption || '').trim();
+
+    if (cbq) {
+      const cbData = String(cbq.data || '');
+      if (cbData === 'cn_cancel') {
+        await answerCallbackQuery(botToken, cbq.id, 'Cancelado');
+        await clearPendingAction(chatId);
+        await sendTelegramMessage(botToken, chatId, '❌ Operação cancelada. Nada foi gravado.');
+        return res.status(200).json({ ok: true });
+      }
+      if (cbData === 'cn_confirm') {
+        await answerCallbackQuery(botToken, cbq.id, 'Confirmado! Executando...');
+        text = 'confirmo pode fazer';
+      } else {
+        await answerCallbackQuery(botToken, cbq.id);
+        return res.status(200).json({ ok: true });
+      }
+    }
 
     const allowedIds = new Set(
       allowedIdsRaw
@@ -479,16 +538,25 @@ export async function handleTelegramWebhook(req, res) {
       return res.status(200).json({ ok: true });
     }
 
+    // Upload automático de comprovante (foto/PDF de boleto ou Pix) para o Supabase Storage
+    let comprovantePublicUrl = null;
+    if (media && media.kind === 'boleto' && media.dataBase64) {
+      comprovantePublicUrl = await uploadComprovanteToStorage(media.dataBase64, media.fileName, media.mimeType);
+    }
+
     await sendChatAction(botToken, chatId, 'typing');
     const history = await loadRecentHistory(chatId);
 
     const stopTyping = startTypingLoop(botToken, chatId);
     let result;
     try {
+      const enrichedQuestion = comprovantePublicUrl
+        ? `${text ? `${text}\n` : ''}[Comprovante salvo no Storage: ${comprovantePublicUrl}]`
+        : text;
       result = await askCnFinancialAgent({
         uid,
         role: 'admin',
-        question: text,
+        question: enrichedQuestion,
         history,
         channel: 'telegram',
         media,
@@ -498,8 +566,23 @@ export async function handleTelegramWebhook(req, res) {
       stopTyping();
     }
 
+    // Se houver ação pendente aguardando confirmação do usuário, anexa botões clicáveis ✅ Confirmar / ❌ Cancelar
+    let replyMarkup = null;
+    try {
+      const pendingNow = await loadPendingAction(chatId);
+      const asksConfirm = /confirm|aprovar|autoriz|bloqueado|nada foi gravado/i.test(String(result.answer || ''));
+      if (pendingNow && asksConfirm) {
+        replyMarkup = {
+          inline_keyboard: [[
+            { text: '✅ Confirmar', callback_data: 'cn_confirm' },
+            { text: '❌ Cancelar', callback_data: 'cn_cancel' },
+          ]],
+        };
+      }
+    } catch { /* ignore */ }
+
     await saveMessagePair(chatId, userLogLabel, result.answer);
-    await sendTelegramMessage(botToken, chatId, result.answer);
+    await sendTelegramMessage(botToken, chatId, result.answer, replyMarkup);
     if (result.pdf?.buffer) {
       await sendTelegramDocument(
         botToken,
@@ -705,5 +788,109 @@ export async function handleTelegramDailySummary(req, res) {
     return res.json({ ok: true, sentTo: chatIds.length, date: todayIso });
   } catch (e) {
     return handleError(res, e, 'telegram.js handleTelegramDailySummary');
+  }
+}
+
+// GET /api?route=telegram-weekly-summary — Resumo Executivo da Semana (Sexta 17h)
+export async function handleTelegramWeeklySummary(req, res) {
+  if (req.method !== 'GET' && req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const botToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const allowedIdsRaw = String(process.env.TELEGRAM_ALLOWED_CHAT_IDS || '').trim();
+  const webhookSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  const cronSecret = String(process.env.CRON_SECRET || '').trim();
+
+  const authHeader = String(req.headers.authorization || '');
+  const querySecret = String(req.query.secret || '');
+  const isVercelCron = Boolean(req.headers['x-vercel-cron']);
+  const validCronAuth = cronSecret && safeEqual(authHeader, `Bearer ${cronSecret}`);
+  const validQuerySecret = webhookSecret && safeEqual(querySecret, webhookSecret);
+
+  if (!validCronAuth && !validQuerySecret && !(isVercelCron && !cronSecret)) {
+    return res.status(403).json({ error: 'Não autorizado para disparar resumo semanal.' });
+  }
+  if (!botToken || !allowedIdsRaw) {
+    return res.status(503).json({ error: 'TELEGRAM_BOT_TOKEN ou TELEGRAM_ALLOWED_CHAT_IDS ausentes.' });
+  }
+
+  try {
+    const uid = process.env.APP_UID || 'odair';
+    const localNow = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const todayIso = localNow.toISOString().slice(0, 10);
+    const start7Iso = new Date(localNow.getTime() - 6 * 86_400_000).toISOString().slice(0, 10);
+    const next3Iso = new Date(localNow.getTime() + 3 * 86_400_000).toISOString().slice(0, 10);
+
+    const [porEmpresa, topSaidas, bancos, prox3Dias] = await Promise.all([
+      sql`
+        SELECT COALESCE(empresa, 'CN') AS empresa,
+          ROUND(SUM(CASE WHEN tipo = 'RECEITA' THEN valor + COALESCE(juros, 0) ELSE 0 END)::numeric, 2) AS receitas,
+          ROUND(SUM(CASE WHEN tipo = 'DESPESA' THEN valor + COALESCE(juros, 0) ELSE 0 END)::numeric, 2) AS despesas
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL AND status = 'PAGO' AND tipo != 'TRANSFERENCIA'
+          AND COALESCE(pagamento, vencimento) >= ${start7Iso} AND COALESCE(pagamento, vencimento) <= ${todayIso}
+        GROUP BY 1
+        ORDER BY despesas DESC
+      `,
+      sql`
+        SELECT fornecedor, empresa, ROUND((valor + COALESCE(juros, 0))::numeric, 2) AS total, TO_CHAR(pagamento, 'DD/MM') AS dt
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL AND status = 'PAGO' AND tipo = 'DESPESA'
+          AND COALESCE(pagamento, vencimento) >= ${start7Iso} AND COALESCE(pagamento, vencimento) <= ${todayIso}
+        ORDER BY total DESC
+        LIMIT 5
+      `,
+      sql`
+        SELECT b.nome,
+          ROUND((COALESCE(b.saldo, 0) + COALESCE((
+            SELECT SUM(CASE
+              WHEN t.tipo = 'RECEITA' THEN (t.valor + COALESCE(t.juros, 0))
+              WHEN t.tipo = 'DESPESA' THEN -(t.valor + COALESCE(t.juros, 0))
+              WHEN t.tipo = 'TRANSFERENCIA' THEN t.valor
+              ELSE -(t.valor + COALESCE(t.juros, 0))
+            END)
+            FROM transactions t
+            WHERE t.uid = b.uid AND t.deleted_at IS NULL AND t.status = 'PAGO'
+              AND regexp_replace(upper(coalesce(t.banco, '')), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(coalesce(b.nome, '')), '[^A-Z0-9]', '', 'g')
+          ), 0))::numeric, 2) AS saldo_atual
+        FROM banks b
+        WHERE b.uid = ${uid} AND b.ativo = true
+        ORDER BY b.nome ASC
+      `,
+      sql`
+        SELECT COUNT(*)::int AS qtd, COALESCE(SUM(valor), 0)::numeric AS total
+        FROM transactions
+        WHERE (uid = ${uid} OR uid IS NULL) AND deleted_at IS NULL AND status != 'PAGO' AND pagamento IS NULL
+          AND tipo = 'DESPESA' AND vencimento > ${todayIso} AND vencimento <= ${next3Iso}
+      `,
+    ]);
+
+    const totRec = porEmpresa.reduce((a, r) => a + Number(r.receitas || 0), 0);
+    const totDesp = porEmpresa.reduce((a, r) => a + Number(r.despesas || 0), 0);
+    const lines = [
+      `📊 **Fechamento Executivo da Semana (${start7Iso} a ${todayIso})**`,
+      '',
+      `💚 **Entradas:** ${fmtBRL(totRec)} | 🔴 **Saídas:** ${fmtBRL(totDesp)} | **Saldo Semana:** ${fmtBRL(totRec - totDesp)}`,
+      '',
+      '🏫 **Por Unidade:**',
+      ...porEmpresa.map((e) => `• **${e.empresa}:** +${fmtBRL(e.receitas)} / -${fmtBRL(e.despesas)}`),
+      '',
+      '💸 **Top 5 Maiores Saídas:**',
+      ...topSaidas.map((s) => `• ${s.dt} — ${s.fornecedor} (${s.empresa}): ${fmtBRL(s.total)}`),
+      '',
+      '🏦 **Saldos Atuais:**',
+      ...bancos.map((b) => `• ${b.nome}: ${fmtBRL(b.saldo_atual)}${Number(b.saldo_atual) < 0 ? ' ⚠️' : ''}`),
+      '',
+      `📅 **Próximos 3 dias a pagar:** ${fmtBRL(prox3Dias[0]?.total)} (${prox3Dias[0]?.qtd || 0} títulos)`,
+    ];
+
+    const chatIds = allowedIdsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const cid of chatIds) {
+      await sendTelegramMessage(botToken, cid, lines.join('\n'));
+    }
+    return res.json({ ok: true, sentTo: chatIds.length, periodo: { inicio: start7Iso, fim: todayIso } });
+  } catch (e) {
+    return handleError(res, e, 'telegram.js handleTelegramWeeklySummary');
   }
 }

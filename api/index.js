@@ -87,16 +87,21 @@ export default async function handler(req, res) {
     'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor', 'muse-baixar-lote',
     'muse-estornar-baixa', 'muse-auditar-saldo', 'muse-fechar-banco', 'muse-reabrir-banco',
     'muse-salvar-regra', 'muse-resolver-pendencia', 'muse-salvar-orcamento', 'muse-anexar-comprovante',
+    'muse-salvar-uc', 'muse-salvar-emprestimo', 'muse-salvar-meta-receita',
     'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar', 'importar-extrato-desfazer',
   ]);
   const museReadRoutes = new Set([
     'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato',
     'muse-regras', 'muse-pendencias', 'muse-diagnostico', 'muse-dre', 'muse-projecao-caixa', 'muse-orcamentos',
+    'muse-ucs', 'muse-emprestimos', 'muse-metas-receita', 'muse-fechamentos',
   ]);
   const extratoHybridRoutes = new Set([
     'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar', 'importar-extrato-desfazer',
     'muse-regras', 'muse-salvar-regra', 'muse-pendencias', 'muse-resolver-pendencia', 'muse-diagnostico',
     'muse-orcamentos', 'muse-salvar-orcamento', 'muse-anexar-comprovante',
+    'muse-ucs', 'muse-salvar-uc', 'muse-emprestimos', 'muse-salvar-emprestimo',
+    'muse-metas-receita', 'muse-salvar-meta-receita', 'muse-fechamentos',
+    'muse-fechar-banco', 'muse-reabrir-banco', 'muse-auditar-saldo',
   ]);
   const hasMuseHeader = Boolean(req.headers['x-muse-token']) || (
     String(req.headers.authorization || '').startsWith('Bearer ') &&
@@ -476,12 +481,20 @@ export default async function handler(req, res) {
         case 'muse-orcamentos':
         case 'muse-salvar-orcamento': { const m = await import('./_handlers/operacoes.js'); return m.handleOrcamentos(req, res); }
         case 'muse-anexar-comprovante': { const m = await import('./_handlers/operacoes.js'); return m.handleAnexarComprovante(req, res); }
+        case 'muse-ucs':
+        case 'muse-salvar-uc': { const m = await import('./_handlers/gestaoAvancada.js'); return m.handleUnidadesConsumidoras(req, res); }
+        case 'muse-emprestimos':
+        case 'muse-salvar-emprestimo': { const m = await import('./_handlers/gestaoAvancada.js'); return m.handleEmprestimos(req, res); }
+        case 'muse-metas-receita':
+        case 'muse-salvar-meta-receita': { const m = await import('./_handlers/gestaoAvancada.js'); return m.handleMetasReceita(req, res); }
+        case 'muse-fechamentos': { const m = await import('./_handlers/gestaoAvancada.js'); return m.handleFechamentosBancarios(req, res); }
         case 'importar-extrato-previa': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoPrevia(req, res); }
         case 'importar-extrato-responder': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoResponder(req, res); }
         case 'importar-extrato-confirmar': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoConfirmar(req, res); }
         case 'importar-extrato-desfazer': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoDesfazer(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
+        case 'telegram-weekly-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWeeklySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
         case 'extract-folha': { const m = await import('./_handlers/folhaExtract.js'); return m.handleExtractFolha(req, res); }
         case 'save-boleto-pattern': { const m = await import('./_handlers/boleto.js'); return m.handleSaveBoletoPattern(req, res); }

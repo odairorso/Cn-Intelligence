@@ -88,6 +88,7 @@ const RelatoriosTab = lazy(() => import('./tabs/RelatoriosTab'));
 const ReceitasTab = lazy(() => import('./tabs/ReceitasTab'));
 const BancosTab = lazy(() => import('./tabs/BancosTab'));
 const FolhaTab = lazy(() => import('./tabs/FolhaTab'));
+const ControleTab = lazy(() => import('./tabs/ControleTab'));
 
 // Lazy-loaded modals
 const NewTxModal = lazy(() => import('./modals/NewTxModal'));
@@ -118,7 +119,7 @@ const ModalFallback = () => (
 const defaultBrandLogo = new URL('../Logo Cn/WhatsApp Image 2021-02-10 at 10.34.53.jpeg', import.meta.url).href;
 
 // --- Types ---
-type Tab = 'dashboard' | 'lancamentos' | 'recorrentes' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha' | 'auditoria';
+type Tab = 'dashboard' | 'lancamentos' | 'recorrentes' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha' | 'controle' | 'auditoria';
 
 // --- All tab & modal components extracted to tabs/ and modals/ ---
 // --- Main App ---
@@ -1745,6 +1746,12 @@ export default function App() {
             >
               Folha
             </button>
+            <button
+              onClick={() => setActiveTab('controle')}
+              className={cn("transition duration-200 font-medium text-sm px-3 py-2 rounded-sm", activeTab === 'controle' ? "text-primary bg-primary/10" : "text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/35")}
+            >
+              Controle
+            </button>
           </nav>
         </div>
         <div className="flex items-center gap-2 md:gap-4">
@@ -1904,6 +1911,7 @@ export default function App() {
               {activeTab === 'bancos' && '🏦 Bancos'}
               {activeTab === 'extrato' && '📄 Importar Extrato OFX'}
               {activeTab === 'folha' && '📝 Folha de Pagamento'}
+              {activeTab === 'controle' && '🛡️ Controle, Fechamento & Gestão IA'}
               {activeTab === 'configuracoes' && '⚙️ Configurações'}
               {activeTab === 'auditoria' && '📋 Log de Auditoria'}
             </h2>
@@ -2102,6 +2110,16 @@ export default function App() {
             {activeTab === 'folha' && (
               <Suspense fallback={<ModalFallback />}>
                 <FolhaTab />
+              </Suspense>
+            )}
+            {activeTab === 'controle' && (
+              <Suspense fallback={<ModalFallback />}>
+                <ControleTab
+                  banks={safeBanks}
+                  companyOptions={safeCompanyOptions}
+                  contasContabeis={safeContasContabeis}
+                  showNotification={showNotification}
+                />
               </Suspense>
             )}
             {activeTab === 'auditoria' && <AuditLogsPanel />}

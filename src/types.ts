@@ -36,6 +36,8 @@ export interface Transaction {
   ordem_extrato?: number | null;
   lote_pagamento_id?: string | null;
   lote_pagamento_descricao?: string | null;
+  comprovante_url?: string | null;
+  comprovante_nome?: string | null;
   observacao?: string;
   created_at?: string;
   updated_at?: string;

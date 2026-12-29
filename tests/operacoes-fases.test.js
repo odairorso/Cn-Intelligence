@@ -6,6 +6,10 @@ import {
   classifyBudgetStatus,
   normalizeBankKey,
 } from '../api/_handlers/operacoes.js';
+import {
+  evaluateConsumptionVariance,
+  extractUtilityInvoiceInfo,
+} from '../api/_handlers/gestaoAvancada.js';
 import { parseOfxExtrato } from '../api/_lib/extratoOfx.js';
 import { conciliarExtratoOfx } from '../api/_lib/extratoConciliacao.js';
 
@@ -78,4 +82,21 @@ test('Golden Test: Motor Único de Regras classifica automaticamente e respeita 
   assert.equal(mkt.sugestaoRegra.empresa, 'ELAINE');
   assert.equal(energisa.ordemExtrato, 1);
   assert.equal(mkt.ordemExtrato, 2);
+});
+
+test('evaluateConsumptionVariance detecta aumento acima do limite na conta de energia', () => {
+  const alerta = evaluateConsumptionVariance(852.86, [600, 620, 610], 25);
+  assert.equal(alerta.media_anterior, 610);
+  assert.equal(alerta.alerta_aumento, true);
+  assert.ok(alerta.variacao_pct > 35);
+
+  const normal = evaluateConsumptionVariance(630, [600, 620, 610], 25);
+  assert.equal(normal.alerta_aumento, false);
+});
+
+test('extractUtilityInvoiceInfo extrai Número da UC e Nota Fiscal da conta da Energisa', () => {
+  const info = extractUtilityInvoiceInfo('Número da UC 1.438.500.051-85\nNOTA FISCAL Nº: 020.960.030 - Série: 002');
+  assert.equal(info.codigo_uc, '1.438.500.051-85');
+  assert.equal(info.codigo_uc_digits, '143850005185');
+  assert.equal(info.nota_fiscal, '020.960.030');
 });
