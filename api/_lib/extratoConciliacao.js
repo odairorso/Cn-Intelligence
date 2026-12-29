@@ -387,11 +387,11 @@ export function conciliarExtratoOfx({
     const fornMatch = matchExistingSupplier(mov, fornecedores, apelidosFornecedores);
 
     // G) Verifica se existe como PENDENTE/VENCIDO para propor BAIXA sem criar outro
-    const candPendentes = pendentesPool.filter((p) => {
+    // 1ª tentativa: valor exato + afinidade de nome/fornecedor
+    let candPendentes = pendentesPool.filter((p) => {
       if (p._used) return false;
       if (p._direcao !== mov.direcao) return false;
       if (p._cents !== movCents) return false;
-      // Se achou fornecedor, exige afinidade; se não achou fornecedor, exige texto compatível
       if (fornMatch) {
         const nf = normalizeText(fornMatch.fornecedor);
         return p._normFornecedor === nf || p._normFornecedor.includes(nf.slice(0, 10)) || nf.includes(p._normFornecedor.slice(0, 10));
@@ -399,6 +399,25 @@ export function conciliarExtratoOfx({
       const hint = normalizeText(extractCounterpartyHint(mov));
       return hint.length >= 5 && (p._normFornecedor.includes(hint.slice(0, 8)) || hint.includes(p._normFornecedor.slice(0, 8)));
     });
+
+    // 2ª tentativa (fallback por VALOR EXATO + janela de ±15 dias):
+    // Essencial para linhas genéricas do banco como "Folha de Pagamento" (ex: Acerto Luciane R$ 7.963,39)
+    // ou "CEF MATRIZ" (ex: FGTS R$ 14.984,36), onde o nome do extrato não coincide com o fornecedor cadastrado.
+    if (candPendentes.length === 0 && movCents >= 100) {
+      const movTime = mov.data ? new Date(`${mov.data}T12:00:00Z`).getTime() : 0;
+      const byExactValue = pendentesPool.filter((p) => {
+        if (p._used) return false;
+        if (p._direcao !== mov.direcao) return false;
+        if (p._cents !== movCents) return false;
+        if (!movTime || !p.vencimento) return true;
+        const vencTime = new Date(`${String(p.vencimento).slice(0, 10)}T12:00:00Z`).getTime();
+        const diffDays = Math.abs(movTime - vencTime) / 86_400_000;
+        return diffDays <= 15;
+      });
+      if (byExactValue.length > 0) {
+        candPendentes = byExactValue;
+      }
+    }
 
     if (candPendentes.length === 1) {
       candPendentes[0]._used = true;

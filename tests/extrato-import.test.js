@@ -145,3 +145,19 @@ test('isExtratoPdfText diferencia extrato bancário (BB/Sicredi) de boleto', () 
     false
   );
 });
+
+test('conciliarExtratoOfx encontra título pendente por valor exato mesmo quando texto do banco é genérico (Folha de Pagamento)', () => {
+  const ofxFolha = `OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>1<ACCTID>42617-2</BANKACCTFROM><BANKTRANLIST>
+  <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261222<TRNAMT>-7963.39<FITID>FIT-FOLHA-1<NAME>Folha de Pagamento<MEMO>Folha de Pagamento</STMTTRN>
+  </BANKTRANLIST></OFX>`;
+  const parsed = parseOfxExtrato(ofxFolha, MOCK_BANKS);
+  const res = conciliarExtratoOfx({
+    parsedOfx: parsed,
+    pagosNoBanco: [],
+    pendentesAbertos: [
+      { id: 'p-luciane', fornecedor: 'Luciane Telemberg Sell', descricao: 'Acerto Demissional', empresa: 'CEI', tipo: 'DESPESA', valor: 7963.39, vencimento: '2026-12-22', conta_contabil_id: 25 },
+    ],
+  });
+  assert.equal(res.contadores.PROPOR_BAIXA, 1);
+  assert.equal(res.itens[0].propostaBaixa.id, 'p-luciane');
+});
