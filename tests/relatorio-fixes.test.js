@@ -77,28 +77,34 @@ test('item 2: relatório delega os totais para a lib pura (sem loop inline)', ()
 });
 
 test('item 10: rótulos de saldo viram resultado do período', () => {
-  const src = read('src/tabs/RelatoriosTab.tsx');
+  // O relatório é gerado pelo backend (jspdf-autotable) com rótulos claros,
+  // sem os termos ambíguos "Saldo ... Final" do HTML antigo.
+  const backend = read('api/_report.js');
   for (const velho of [
     'Saldo Realizado (Caixa)',
     'Saldo Previsto (Final)',
     'Saldo Final Líquido (Previsto)',
     'SALDO PREVISTO FINAL',
   ]) {
-    assert.ok(!src.includes(velho), `rótulo antigo ainda presente: "${velho}"`);
+    assert.ok(!backend.includes(velho), `rótulo antigo ainda presente no PDF: "${velho}"`);
   }
   for (const novo of [
-    'Resultado Realizado no Período',
-    'Resultado Previsto no Período',
-    'Resultado Líquido do Período (Previsto)',
-    'RESULTADO PREVISTO DO PERÍODO',
+    'TOTAL MOVIMENTADO',
+    'RECEITAS',
+    'DESPESAS',
+    'EM ABERTO',
   ]) {
-    assert.ok(src.includes(novo), `rótulo novo ausente: "${novo}"`);
+    assert.ok(backend.includes(novo), `rótulo claro ausente no PDF: "${novo}"`);
   }
 });
 
 test('item 2: impressão usa os totais do período (fonte única)', () => {
   const src = read('src/tabs/RelatoriosTab.tsx');
-  // O HTML impresso consome periodTotals — corrigir a lib corrige o PDF.
-  assert.match(src, /periodTotals\.totalReceitas/);
-  assert.match(src, /periodTotals\.totalDespesas/);
+  // O relatório agora é gerado no backend (rota relatorio-pdf), que consome
+  // os totais do período via SQL (fonte única), sem montar HTML no frontend.
+  assert.ok(src.includes("relatorio-pdf"), 'frontend referencia a rota backend relatorio-pdf');
+  assert.match(src, /fetch\(/, 'frontend usa fetch para gerar o PDF');
+  const backend = read('api/_report.js');
+  assert.match(backend, /soma_receitas/, 'backend calcula totais de receitas no SQL');
+  assert.match(backend, /soma_despesas/, 'backend calcula totais de despesas no SQL');
 });

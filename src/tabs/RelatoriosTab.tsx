@@ -8,6 +8,8 @@ import { Printer, Search, ChevronDown, FileText, Calculator, CalendarClock } fro
 import { DreGerencialPanel } from '../components/DreGerencialPanel';
 import { AgingReportPanel } from '../components/AgingReportPanel';
 
+const API_BASE = '/api';
+
 // Item 3 da auditoria: o backend limita a resposta; o relatório pede o máximo
 // e avisa na UI quando o corte é atingido (totais/PDF podem ficar incompletos).
 const RELATORIO_LIMITE_REGISTROS = 5000;
@@ -332,222 +334,35 @@ const RelatoriosTab = ({ globalStats, fetchStats, contasContabeis, centrosCusto 
     return selectedMonth === 'TODOS' ? 'Todos os Meses' : months[selectedMonth] || selectedMonth;
   }, [selectedMonth]);
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     try {
-      const printWindow = window.open('', '_blank');
-      if (!printWindow) {
-        alert('O navegador bloqueou a abertura do relatório. Por favor, permita pop-ups para este site e tente novamente.');
-        return;
-      }
-
       const tipoLabel = selectedTipo === 'TODOS' ? 'Fluxo de Caixa' : selectedTipo === 'RECEITA' ? 'Relatório de Receitas' : 'Relatório de Despesas';
-      const statusLabel = selectedStatus === 'TODOS'
-        ? 'Todos'
-        : selectedStatus === 'NAO_PAGO'
-          ? 'Não Pagos'
-          : selectedStatus === 'PENDENTE'
-            ? 'Em Aberto'
-          : selectedStatus;
-      const now = new Date().toLocaleString('pt-BR', { 
-        day: '2-digit', month: 'long', year: 'numeric', 
-        hour: '2-digit', minute: '2-digit' 
+
+      const qs = new URLSearchParams({ route: 'relatorio-pdf' });
+      if (selectedCompany && selectedCompany !== 'TODOS') qs.append('empresa', selectedCompany);
+      if (selectedStatus && selectedStatus !== 'TODOS') qs.append('status', selectedStatus);
+      if (selectedTipo && selectedTipo !== 'TODOS') qs.append('tipo', selectedTipo);
+      if (filterType === 'PERIODO' && startDate) qs.append('vencimento_inicio', startDate);
+      if (filterType === 'PERIODO' && endDate) qs.append('vencimento_fim', endDate);
+      qs.append('limit', '500');
+
+      const res = await fetch(`${API_BASE}?${qs.toString()}`, {
+        credentials: 'same-origin',
       });
-
-      const formatDateForDisplay = (dateStr: string) => {
-        if (!dateStr) return '';
-        const parts = dateStr.split('-');
-        if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
-        return dateStr;
-      };
-
-      const dateFieldLabel = dateField === 'pagamento' ? 'Data de Pagamento' : 'Data de Vencimento';
-      const periodDisplay = filterType === 'PERIODO' 
-        ? `${formatDateForDisplay(startDate)} a ${formatDateForDisplay(endDate)} (${dateFieldLabel})` 
-        : `${monthLabel} de ${selectedYear} (${dateFieldLabel})`;
-
-      const pendentesCount = filteredData.filter(tx => effectiveStatus(tx) === 'PENDENTE').length;
-      const vencidosCount = filteredData.filter(tx => effectiveStatus(tx) === 'VENCIDO').length;
-      const pendentesValor = filteredData.filter(tx => {
-        const s = effectiveStatus(tx);
-        return s === 'PENDENTE' || s === 'VENCIDO';
-      }).reduce((acc, tx) => acc + (Number(tx.valor) || 0) + (Number(tx.juros || 0)), 0);
-      const hasNaoPagos = pendentesCount + vencidosCount > 0;
-
-      const rows = filteredData.map((tx, i) => {
-        const isRev = tx.tipo === 'RECEITA' || (tx.tipo !== 'DESPESA' && isRevenueTransaction(tx));
-        const valorTotal = (Number(tx.valor) || 0) + (Number(tx.juros || 0));
-        const status = effectiveStatus(tx);
-        const isNaoPago = status !== 'PAGO';
-        
-        let statusColor = '#666';
-        let rowBg = 'transparent';
-        let statusWeight = 'normal';
-
-        if (status === 'PAGO') {
-          statusColor = '#10b981';
-        } else if (status === 'VENCIDO') {
-          statusColor = '#ef4444';
-          rowBg = '#fff5f5';
-          statusWeight = 'bold';
-        } else if (status === 'PENDENTE') {
-          statusColor = '#f59e0b';
-          rowBg = '#fffbeb';
-          statusWeight = 'bold';
-        }
-
-        const tipoColor = isRev ? '#10b981' : '#ef4444';
-        const tipoText = isRev ? 'RECEITA' : 'DESPESA';
-        const valorColor = isNaoPago ? '#f59e0b' : '#0f172a';
-        const jurosColor = isNaoPago ? '#f59e0b' : '#ef4444';
-        const totalColor = isNaoPago ? '#f59e0b' : tipoColor;
-
-        return `<tr style="background-color: ${rowBg}">
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-size:6.5pt">${i + 1}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-weight:bold;color:${tipoColor};font-size:6.5pt">${tipoText}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;font-size:6.5pt;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:0"><b>${escapeHtml(tx.fornecedor || 'NÃO INFORMADO')}</b></td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;font-size:6.5pt;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:0">${escapeHtml(tx.descricao || '-')}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-size:6.5pt">${escapeHtml(tx.empresa || '-')}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-size:6.5pt">${escapeHtml(tx.vencimento || '-')}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-size:6.5pt">${escapeHtml(tx.pagamento || '-')}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:right;font-size:6.5pt;color:${valorColor};font-weight:${isNaoPago ? 'bold' : 'normal'}">${(Number(tx.valor) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:right;font-size:6.5pt;color:${jurosColor};font-weight:${isNaoPago ? 'bold' : 'normal'}">${Number(tx.juros || 0) > 0 ? Number(tx.juros).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:right;font-weight:bold;color:${totalColor};font-size:6.5pt">${(isRev ? '' : '-')}${valorTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-          <td style="padding:3px 3px;border:1px solid #e2e8f0;text-align:center;font-weight:${statusWeight};color:${statusColor};font-size:6.5pt">${escapeHtml(status)}</td>
-        </tr>`;
-      }).join('');
-
-  printWindow.document.write(`<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8">
-  <title>${escapeHtml(tipoLabel)} - ${escapeHtml(periodDisplay)}</title>
-  <style>
-    @page { margin: 0.8cm 1cm; size: A4 portrait; }
-    * { box-sizing: border-box; }
-    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 7.5pt; color: #333; line-height: 1.3; margin: 0; padding: 0; }
-    .header { border-bottom: 2px solid #3b82f6; padding-bottom: 6px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: flex-end; }
-    .header-info h1 { margin: 0; font-size: 13pt; color: #1e293b; text-transform: uppercase; font-weight: 800; }
-    .header-info p { margin: 2px 0 0; font-size: 7pt; color: #64748b; font-weight: 600; }
-    .summary-boxes { display: flex; gap: 6px; margin-bottom: 10px; }
-    .summary-box { flex: 1; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 7px; text-align: center; box-shadow: 0 1px 2px rgba(0,0,0,0.03); }
-    .summary-box .label { font-size: 6pt; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 2px; letter-spacing: 0.3px; }
-    .summary-box .value { font-size: 9.5pt; font-weight: 800; color: #1e293b; }
-    .summary-box.highlight { border-color: #f59e0b; background-color: #fffbeb; }
-    .summary-box.critical { border-color: #ef4444; background-color: #fff5f5; }
-    .summary-box.success { border-color: #10b981; background-color: #ecfdf5; }
-
-    table { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: fixed; }
-    th { background: #f8fafc; padding: 4px 2px; border: 1px solid #e2e8f0; text-align: left; font-weight: 800; text-transform: uppercase; font-size: 5.8pt; color: #475569; overflow: hidden; }
-    td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .total-row td, .pending-row td { overflow: visible; text-overflow: clip; white-space: normal; }
-    .total-row td { font-weight: 800; background: #f1f5f9 !important; border-top: 2px solid #334155; padding: 6px 4px !important; }
-    .pending-row td { background-color: #fffbeb !important; padding: 8px 4px !important; }
-    .footer { margin-top: 8px; font-size: 6.5pt; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 5px; font-weight: 600; page-break-inside: avoid; break-inside: avoid; }
-    .footer p { margin: 0; padding: 0; }
-    @media print {
-      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .header, .summary-boxes, .footer, tr, .total-row {
-        page-break-inside: avoid;
-        break-inside: avoid;
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(errText || `Erro ${res.status} ao gerar relatório`);
       }
-    }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div class="header-info">
-      <h1>${escapeHtml(tipoLabel)}</h1>
-          <p>${selectedCompany === 'TODOS' ? 'Grupo CN - Todas as Empresas' : 'Empresa: ' + escapeHtml(selectedCompany)} | Período: ${escapeHtml(periodDisplay)} | Status: ${escapeHtml(statusLabel)}</p>
-    </div>
-    <div style="text-align: right; font-size: 9pt; color: #64748b; font-weight: 600;">
-      Gerado em: ${now}
-    </div>
-  </div>
-
-  <div class="summary-boxes">
-    <div class="summary-box">
-      <div class="label">Total Movimentado</div>
-      <div class="value">${periodTotals.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-    </div>
-    <div class="summary-box success">
-      <div class="label">Receitas</div>
-      <div class="value">${periodTotals.totalReceitas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-    </div>
-    <div class="summary-box critical">
-      <div class="label">Despesas</div>
-      <div class="value">${periodTotals.totalDespesas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-    </div>
-    <div class="summary-box highlight">
-      <div class="label">Em Aberto (Total)</div>
-      <div class="value">${pendentesValor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-      <div style="font-size: 7.5pt; color: #b45309; margin-top: 2px; font-weight: 800;">${vencidosCount + pendentesCount} ITENS EM ABERTO</div>
-      <div style="height: 4px;"></div>
-      <div class="label">A Pagar</div>
-      <div class="value" style="font-size: 11pt;">${periodTotals.naoPagoDespesas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-      <div style="font-size: 7pt; color: #b45309; font-weight: 800;">${periodTotals.naoPagoDespesasCount} DESPESAS PENDENTES</div>
-      <div style="height: 4px;"></div>
-      <div class="label">A Receber</div>
-      <div class="value" style="font-size: 11pt;">${periodTotals.naoPagoReceitas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
-      <div style="font-size: 7pt; color: #1d4ed8; font-weight: 800;">${periodTotals.naoPagoReceitasCount} RECEITAS PENDENTES</div>
-    </div>
-  </div>
-  
-  <table>
-    <thead>
-      <tr>
-        <th style="width:20px;text-align:center">#</th>
-        <th style="width:46px;text-align:center">Tipo</th>
-        <th style="width:17%">Fornecedor</th>
-        <th style="width:16%">Descrição</th>
-        <th style="width:48px;text-align:center">Empresa</th>
-        <th style="width:58px;text-align:center">Vencimento</th>
-        <th style="width:58px;text-align:center">Pagamento</th>
-        <th style="width:66px;text-align:right">Valor</th>
-        <th style="width:44px;text-align:right">Juros</th>
-        <th style="width:78px;text-align:right">Total</th>
-        <th style="width:56px;text-align:center">Status</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rows}
-      <tr class="total-row">
-        <td colspan="7" style="text-align:right;text-transform:uppercase;letter-spacing:0.6px;font-size:8pt">Resumo de Saldos</td>
-        <td style="text-align:right;color:#64748b;font-size:6.8pt;line-height:1.25;white-space:nowrap">
-          (+) ${periodTotals.totalReceitas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}<br/>
-          (-) ${periodTotals.totalDespesas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-        </td>
-        <td style="text-align:right;color:#ef4444;font-size:7.5pt;white-space:nowrap">${periodTotals.jurosTotal > 0 ? periodTotals.jurosTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '-'}</td>
-        <td style="text-align:right;font-size:8.5pt;white-space:nowrap;color:${periodTotals.total >= 0 ? '#10b981' : '#ef4444'}">
-          ${periodTotals.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-          <div style="font-size:5.5pt;color:#64748b;font-weight:700;white-space:normal;line-height:1.15;margin-top:1px;">RESULTADO PREVISTO DO PERÍODO</div>
-        </td>
-        <td style="text-align:center;font-size:6.8pt;color:#64748b;line-height:1.2">${periodTotals.count} ${periodTotals.count === 1 ? 'registro' : 'registros'}</td>
-      </tr>
-      ${periodTotals.naoPagoDespesas > 0 ? `
-      <tr class="pending-row">
-        <td colspan="8" style="text-align:right;font-weight:800;color:#b45309;text-transform:uppercase;font-size:8pt">Total Pendente a Pagar (Em Aberto):</td>
-        <td colspan="2" style="text-align:right;font-size:10pt;color:#f59e0b;font-weight:900;white-space:nowrap;">
-          - ${periodTotals.naoPagoDespesas.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-        </td>
-        <td style="text-align:center;font-size:6.5pt;color:#b45309;font-weight:800;line-height:1.2;">${periodTotals.naoPagoDespesasCount} ${periodTotals.naoPagoDespesasCount === 1 ? 'PENDÊNCIA' : 'PENDÊNCIAS'}</td>
-      </tr>` : ''}
-    </tbody>
-  </table>
-
-  <div class="footer">
-    <p>Documento gerado eletronicamente pelo sistema Cn-Intelligence em ${now}.</p>
-  </div>
-</body>
-</html>`);
-      printWindow.document.close();
-      setTimeout(() => {
-        try {
-          printWindow.focus();
-          printWindow.print();
-        } catch (err) {
-          console.error('Erro ao disparar impressão:', err);
-        }
-      }, 250);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${tipoLabel.replace(/\s+/g, '_').toLowerCase()}-${new Date().toISOString().slice(0, 10)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      alert('Relatório PDF gerado com sucesso.');
     } catch (error) {
       console.error('Erro ao imprimir:', error);
       alert('Erro ao gerar o relatório. Verifique os dados e tente novamente.');

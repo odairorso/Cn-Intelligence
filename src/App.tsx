@@ -5,7 +5,8 @@ import {
   HelpCircle, TrendingUp, TrendingDown, CheckCircle, Calendar,
   Upload, ChevronDown, Download, Plus, Trash2, Check, Search,
   BarChart3, PieChart as PieChartIcon, UserPlus, FileSpreadsheet,
-  X, Edit, RefreshCw, CreditCard, FileUp, Loader2, Printer, Merge, Palette
+  X, Edit, RefreshCw, CreditCard, FileUp, Loader2, Printer, Merge, Palette,
+  ShieldCheck,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Transaction, KPI, Supplier, TransactionStatus, Bank, ContaContabil } from './types';
@@ -117,7 +118,7 @@ const ModalFallback = () => (
 const defaultBrandLogo = new URL('../Logo Cn/WhatsApp Image 2021-02-10 at 10.34.53.jpeg', import.meta.url).href;
 
 // --- Types ---
-type Tab = 'dashboard' | 'lancamentos' | 'recorrentes' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha';
+type Tab = 'dashboard' | 'lancamentos' | 'recorrentes' | 'fornecedores' | 'relatorios' | 'receitas' | 'bancos' | 'extrato' | 'configuracoes' | 'folha' | 'auditoria';
 
 // --- All tab & modal components extracted to tabs/ and modals/ ---
 // --- Main App ---
@@ -1879,6 +1880,13 @@ export default function App() {
           <Settings size={22} strokeWidth={activeTab === 'configuracoes' ? 3 : 2} />
           <span className="text-[11px] font-black uppercase tracking-tighter">Config</span>
         </button>
+        <button
+          onClick={() => setActiveTab('auditoria')}
+          className={cn("flex flex-col items-center gap-1 transition", activeTab === 'auditoria' ? "text-primary scale-110" : "text-on-surface-variant opacity-60")}
+        >
+          <ShieldCheck size={22} strokeWidth={activeTab === 'auditoria' ? 3 : 2} />
+          <span className="text-[11px] font-black uppercase tracking-tighter">Auditoria</span>
+        </button>
       </nav>
 
 
@@ -1897,6 +1905,7 @@ export default function App() {
               {activeTab === 'extrato' && '📄 Importar Extrato OFX'}
               {activeTab === 'folha' && '📝 Folha de Pagamento'}
               {activeTab === 'configuracoes' && '⚙️ Configurações'}
+              {activeTab === 'auditoria' && '📋 Log de Auditoria'}
             </h2>
             <p className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <span className="font-semibold text-primary">Grupo CN</span>
@@ -2095,6 +2104,7 @@ export default function App() {
                 <FolhaTab />
               </Suspense>
             )}
+            {activeTab === 'auditoria' && <AuditLogsPanel />}
             {activeTab === 'configuracoes' && (
               <div className="glass-card p-10 text-center space-y-6">
                 <Settings size={48} className="mx-auto text-on-surface-variant opacity-20" />

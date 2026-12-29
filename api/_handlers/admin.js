@@ -308,3 +308,50 @@ export async function logRequest(req, res, startTime, responseSize = 0) {
     console.error("[logRequest] Error:", e.message);
   }
 }
+
+// GET /api?route=backup-db — dispara um backup completo do banco (admin)
+// Gera um .sql com INSERTs de todas as tabelas e envia para download.
+export async function handleBackupDb(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+  if (!req.authUid || req.authRole !== 'admin') {
+    await logSecurity(req, res, 'Tentativa de backup sem permissão de admin');
+    return res.status(403).json({ error: 'Acesso negado: apenas administradores podem gerar backup.' });
+  }
+
+  const { execFile } = await import('child_process');
+  const fs = await import('fs');
+  const path = await import('path');
+
+  try {
+    // Roda o script de backup (gera .sql na pasta backups/)
+    await new Promise((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [path.join(process.cwd(), 'scripts', 'backup-db.cjs')],
+        { cwd: process.cwd(), timeout: 180000 },
+        (err) => (err ? reject(err) : resolve())
+      );
+    });
+
+    // Encontra o backup mais recente
+    const backupsDir = path.join(process.cwd(), 'backups');
+    const files = fs.readdirSync(backupsDir)
+      .filter((f) => f.startsWith('backup_cn_') && f.endsWith('.sql'))
+      .sort()
+      .reverse();
+    if (files.length === 0) {
+      return res.status(500).json({ error: 'Backup gerado, mas nenhum arquivo encontrado.' });
+    }
+    const latest = path.join(backupsDir, files[0]);
+    const stats = fs.statSync(latest);
+
+    res.setHeader('Content-Type', 'application/sql');
+    res.setHeader('Content-Disposition', `attachment; filename="${files[0]}"`);
+    res.setHeader('Content-Length', String(stats.size));
+    const stream = fs.createReadStream(latest);
+    stream.pipe(res);
+  } catch (e) {
+    console.error('[backup-db] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao gerar backup do banco.' });
+  }
+}

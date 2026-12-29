@@ -211,20 +211,7 @@ test('DashboardTab não monta classes Tailwind dinamicamente', () => {
   );
 });
 
-// ─────────────────────────────────────────────────────────────
-// 7. Impressão: todo campo interpolado passa por escapeHtml (T5)
-// ─────────────────────────────────────────────────────────────
-test('relatório de impressão escapa todos os campos interpolados', () => {
-  const r = read('src/tabs/RelatoriosTab.tsx');
-  for (const v of ['selectedCompany', 'tipoLabel', 'periodDisplay', 'statusLabel']) {
-    assert.ok(
-      r.includes(`escapeHtml(${v})`),
-      `escapeHtml(${v}) — selectedCompany é editável pelo usuário (vetor de XSS no document.write)`
-    );
-  }
-});
-
-// ─────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
 // 8. Saldo da conta soma apenas números (T5)
 // ─────────────────────────────────────────────────────────────
 test('saldo da conta do extrato soma apenas números', () => {

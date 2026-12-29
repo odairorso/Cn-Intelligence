@@ -424,6 +424,11 @@ export default async function handler(req, res) {
         case 'recorrencias-gerar': { const m = await import('./_handlers/recorrencias.js'); return m.handleGerarRecorrencias(req, res); }
         case 'audit-logs': { const m = await import('./_handlers/audit.js'); return m.handleAuditLogs(req, res); }
         case 'audit-resumo': { const m = await import('./_handlers/audit.js'); return m.handleAuditResumo(req, res); }
+        case 'empresas': { const m = await import('./_handlers/empresas.js'); return m.handleEmpresas(req, res); }
+        case 'empresas-criar': { const m = await import('./_handlers/empresas.js'); return m.handleEmpresaCreate(req, res); }
+        case 'empresas-editar': { const m = await import('./_handlers/empresas.js'); return m.handleEmpresaUpdate(req, res); }
+        case 'empresas-excluir': { const m = await import('./_handlers/empresas.js'); return m.handleEmpresaDelete(req, res); }
+        case 'relatorio-pdf': { const m = await import('./_handlers/report.js'); return m.handleRelatorioPdf(req, res); }
         case 'ai-assistant': { const m = await import('./_handlers/aiAssistant.js'); return m.handleAiAssistant(req, res); }
         case 'muse-lancamentos': { const m = await import('./_handlers/muse.js'); return m.handleMuseLancamentos(req, res); }
         case 'muse-saldos': { const m = await import('./_handlers/muse.js'); return m.handleMuseSaldos(req, res); }
@@ -438,6 +443,7 @@ export default async function handler(req, res) {
         case 'setup-tables': { const m = await import('./_handlers/admin.js'); return m.handleSetupTables(req, res); }
         case 'auth-users': { const m = await import('./_handlers/users.js'); return m.handleUsers(req, res); }
         case 'export-backup': { const m = await import('./_handlers/admin.js'); return m.handleExportBackup(req, res); }
+        case 'backup-db': { const m = await import('./_handlers/admin.js'); return m.handleBackupDb(req, res); }
         case 'fix-receitas-tipo': { const m = await import('./_handlers/transactions.js'); return m.handleFixReceitasTipo(req, res); }
         case 'fix-rounding': { const m = await import('./fix-rounding.js'); return m.handleFixRounding(req, res); }
         case 'folha-push': { const m = await import('./_handlers/folha.js'); return m.handleFolhaPush(req, res); }
