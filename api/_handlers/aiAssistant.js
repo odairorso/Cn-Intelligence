@@ -1988,7 +1988,8 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
   if (name === 'criar_fornecedor') {
     if (!isAdmin) return { ok: false, error: 'Apenas administradores podem cadastrar fornecedores.' };
     const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const autorizou = /\b(pode criar|pode cadastrar|cria\w*\s+(o\s+)?fornecedor|cadastr\w*\s+(o\s+)?fornecedor|sim|confirma)\b/.test(normMsg);
+    const autorizou = /\b(pode criar|pode cadastrar|cadastra|cadastrar|cria|criar|sim|confirma|confirmo|confirmado|autorizo|autorizado|ok)\b/.test(normMsg)
+      && !/^(nao|não|cancela)\b/.test(normMsg);
     if (!autorizou) {
       return {
         ok: false,
