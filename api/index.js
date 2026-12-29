@@ -84,7 +84,7 @@ export default async function handler(req, res) {
   // ── API do Muse (token próprio MUSE_API_TOKEN) ─────────────────────────────
   const museWriteRoutes = new Set([
     'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento',
-    'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento',
+    'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor',
     'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar',
   ]);
   const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato']);
@@ -360,7 +360,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento', 'muse-criar-fornecedor']);
   if (!publicRoutes.has(route) && !req.isMuseAuth) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -451,6 +451,7 @@ export default async function handler(req, res) {
         case 'muse-banco-extrato': { const m = await import('./_handlers/muse.js'); return m.handleMuseBancoExtrato(req, res); }
         case 'muse-criar-receita': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarReceita(req, res); }
         case 'muse-excluir-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseExcluirLancamento(req, res); }
+        case 'muse-criar-fornecedor': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarFornecedor(req, res); }
         case 'importar-extrato-previa': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoPrevia(req, res); }
         case 'importar-extrato-responder': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoResponder(req, res); }
         case 'importar-extrato-confirmar': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoConfirmar(req, res); }

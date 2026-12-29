@@ -1043,3 +1043,112 @@ export async function handleMuseExcluirLancamento(req, res) {
     return res.status(500).json({ error: 'Erro ao excluir lançamento.', detalhe: e?.message || String(e) });
   }
 }
+
+// ─── POST /api?route=muse-criar-fornecedor ──────────────────────────────────
+// Corpo JSON: { nome, cnpj?, email?, telefone?, confirmacao?, codigo_confirmacao? }
+// Cadastra novo fornecedor com confirmação obrigatória em 2 etapas e auditoria.
+export function parseCriarFornecedorInput(body = {}) {
+  const nome = String(body.nome || '').trim().slice(0, 200);
+  const cnpjRaw = body.cnpj !== undefined && body.cnpj !== null ? String(body.cnpj).trim().slice(0, 32) : '';
+  const cnpj = cnpjRaw || null;
+  const email = body.email ? String(body.email).trim().slice(0, 160) : null;
+  const telefone = body.telefone ? String(body.telefone).trim().slice(0, 40) : null;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!nome || nome.length < 2) errors.push('nome é obrigatório (mínimo 2 caracteres)');
+  if (cnpj) {
+    const digits = cnpj.replace(/\D/g, '');
+    if (digits.length !== 11 && digits.length !== 14) {
+      errors.push('cnpj/cpf inválido (deve conter 11 ou 14 dígitos)');
+    }
+  }
+  if (confirmacao && !codigoConfirmacao) {
+    errors.push('codigo_confirmacao é obrigatório quando confirmacao=true');
+  }
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { nome, cnpj, email, telefone, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseCriarFornecedor(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseCriarFornecedorInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // 1. Verifica duplicidade por nome ou CPF/CNPJ
+    const docDigits = d.cnpj ? d.cnpj.replace(/\D/g, '') : '';
+    const existente = docDigits
+      ? await sql`
+          SELECT id, nome, cnpj, email, telefone
+          FROM suppliers
+          WHERE lower(immutable_unaccent(nome)) = lower(immutable_unaccent(${d.nome}))
+             OR regexp_replace(coalesce(cnpj, ''), '\D', '', 'g') = ${docDigits}
+          LIMIT 1
+        `
+      : await sql`
+          SELECT id, nome, cnpj, email, telefone
+          FROM suppliers
+          WHERE lower(immutable_unaccent(nome)) = lower(immutable_unaccent(${d.nome}))
+          LIMIT 1
+        `;
+
+    if (existente.length > 0) {
+      return res.status(409).json({
+        error: 'Fornecedor já cadastrado.',
+        existente: existente[0],
+      });
+    }
+
+    // 2. Confirmação em 2 etapas (etapa 1: gera código pendente e aguarda aprovação)
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(
+        codigo,
+        'muse-criar-fornecedor',
+        { nome: d.nome, cnpj: d.cnpj, email: d.email, telefone: d.telefone },
+        null
+      );
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme o cadastro do fornecedor antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { nome: d.nome, cnpj: d.cnpj, email: d.email, telefone: d.telefone },
+      });
+    }
+
+    // 3. Etapa 2: exige e consome código de confirmação válido
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+    if (!pendente || pendente.acao !== 'muse-criar-fornecedor') {
+      return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+    }
+
+    // 4. Grava fornecedor e registra auditoria
+    const rows = await sql`
+      INSERT INTO suppliers (uid, nome, cnpj, email, telefone)
+      VALUES (${uid}, ${d.nome}, ${d.cnpj}, ${d.email}, ${d.telefone})
+      RETURNING id, nome, cnpj, email, telefone, created_at
+    `;
+    const criado = rows[0];
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_CREATE_FORNECEDOR', 'suppliers', ${String(criado.id)}, NULL, ${JSON.stringify(criado)})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-criar-fornecedor] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(201).json({ ok: true, fornecedor: criado });
+  } catch (e) {
+    console.error('[muse-criar-fornecedor] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao cadastrar fornecedor.' });
+  }
+}

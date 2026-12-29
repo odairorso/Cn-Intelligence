@@ -6,6 +6,7 @@ import {
   parseTransferenciaInput,
   parseCriarReceitaInput,
   parseExcluirLancamentoInput,
+  parseCriarFornecedorInput,
 } from '../api/_handlers/muse.js';
 
 test('parseBaixaInput valida entrada de baixa', () => {
@@ -113,4 +114,39 @@ test('parseCriarReceitaInput valida entrada de criação de receita', () => {
     assert.equal(parseExcluirLancamentoInput({}).ok, false);
     // Inválido: id vazio
     assert.equal(parseExcluirLancamentoInput({ id: '' }).ok, false);
+  });
+
+  test('parseCriarFornecedorInput valida entrada de cadastro de fornecedor', () => {
+    const r1 = parseCriarFornecedorInput({
+      nome: 'TOPO BURGER LTDA',
+      cnpj: '12.345.678/0001-99',
+      email: 'contato@topoburger.com.br',
+      telefone: '(67) 99999-0000',
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.data.nome, 'TOPO BURGER LTDA');
+    assert.equal(r1.data.cnpj, '12.345.678/0001-99');
+    assert.equal(r1.data.email, 'contato@topoburger.com.br');
+    assert.equal(r1.data.telefone, '(67) 99999-0000');
+    assert.equal(r1.data.confirmacao, false);
+    assert.equal(r1.data.codigoConfirmacao, null);
+
+    // Válido com CPF (11 dígitos) e etapa 2 (confirmação + código)
+    const r2 = parseCriarFornecedorInput({
+      nome: 'RODRIGO FELIPE',
+      cnpj: '017.517.921-29',
+      confirmacao: true,
+      codigo_confirmacao: 'abc-123',
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.data.confirmacao, true);
+    assert.equal(r2.data.codigoConfirmacao, 'abc-123');
+
+    // Inválido: nome ausente ou curto demais
+    assert.equal(parseCriarFornecedorInput({}).ok, false);
+    assert.equal(parseCriarFornecedorInput({ nome: 'A' }).ok, false);
+    // Inválido: CNPJ/CPF com quantidade de dígitos incorreta
+    assert.equal(parseCriarFornecedorInput({ nome: 'Teste Ltda', cnpj: '12345' }).ok, false);
+    // Inválido: confirmacao=true sem codigo_confirmacao
+    assert.equal(parseCriarFornecedorInput({ nome: 'Teste Ltda', confirmacao: true }).ok, false);
   });
