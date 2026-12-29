@@ -501,7 +501,7 @@ export async function handleMuseBaixaLancamento(req, res) {
 }
 
 // ─── POST /api?route=muse-editar-lancamento ─────────────────────────────────
-// Corpo JSON: { id?, fornecedor?, valor_atual?, vencimento?, nova_empresa?, novo_valor?, novo_vencimento?, nova_descricao?, nova_conta_contabil?, confirmacao?, codigo_confirmacao? }
+// Corpo JSON: { id?, fornecedor?, valor_atual?, vencimento?, nova_empresa?, novo_valor?, novo_vencimento?, nova_descricao?, nova_conta_contabil?, numero_boleto?, novo_numero_boleto?, confirmacao?, codigo_confirmacao? }
 export function parseEditarInput(body = {}) {
   const id = body.id && String(body.id).trim() || null;
   const fornecedor = String(body.fornecedor || '').trim() || null;
@@ -512,6 +512,10 @@ export function parseEditarInput(body = {}) {
   const novoVencimento = body.novo_vencimento && String(body.novo_vencimento).trim() || null;
   const novaDescricao = String(body.nova_descricao || '').trim() || null;
   const novaContaContabil = body.nova_conta_contabil || null;
+  const rawNumeroBoleto = body.novo_numero_boleto ?? body.numero_boleto ?? body.numero_titulo ?? body.nota_fiscal;
+  const novoNumeroBoleto = rawNumeroBoleto !== undefined && rawNumeroBoleto !== null && String(rawNumeroBoleto).trim() !== ''
+    ? String(rawNumeroBoleto).trim().slice(0, 120)
+    : null;
   const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
   const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
 
@@ -521,7 +525,7 @@ export function parseEditarInput(body = {}) {
   if (novoVencimento && !/^\d{4}-\d{2}-\d{2}$/.test(novoVencimento)) errors.push('novo_vencimento deve estar no formato YYYY-MM-DD');
   if (errors.length > 0) return { ok: false, error: errors.join('; ') };
 
-  return { ok: true, data: { id, fornecedor, valorAtual, vencimento, novaEmpresa, novoValor, novoVencimento, novaDescricao, novaContaContabil, confirmacao, codigoConfirmacao } };
+  return { ok: true, data: { id, fornecedor, valorAtual, vencimento, novaEmpresa, novoValor, novoVencimento, novaDescricao, novaContaContabil, novoNumeroBoleto, confirmacao, codigoConfirmacao } };
 }
 
 export async function handleMuseEditarLancamento(req, res) {
@@ -539,7 +543,7 @@ export async function handleMuseEditarLancamento(req, res) {
     where.push(sql`deleted_at IS NULL AND tipo != 'TRANSFERENCIA'`);
 
     const rows = await sql`
-      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, conta_contabil_id, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
       FROM transactions
       WHERE uid = ${uid} AND ${sql.join(where, sql` AND `)}
       LIMIT 1
@@ -568,20 +572,21 @@ export async function handleMuseEditarLancamento(req, res) {
     if (d.novoVencimento) fields.push(sql`vencimento = ${d.novoVencimento}`);
     if (d.novaDescricao) fields.push(sql`descricao = ${d.novaDescricao.slice(0, 300)}`);
     if (d.novaContaContabil) fields.push(sql`conta_contabil_id = ${contaContabilId}`);
+    if (d.novoNumeroBoleto) fields.push(sql`numero_boleto = ${d.novoNumeroBoleto}`);
     if (fields.length === 0) return res.status(400).json({ error: 'Nenhum campo válido informado para edição.' });
 
     if (!d.confirmacao) {
       const codigo = gerarCodigoConfirmacao();
       await salvarAcaoPendente(codigo, 'muse-editar', {
         id: target.id, empresa: empresaFinal, valor: d.novoValor, vencimento: d.novoVencimento,
-        descricao: d.novaDescricao, conta_contabil_id: contaContabilId
-      }, { id: target.id, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento), conta_contabil_id: target.conta_contabil_id });
+        descricao: d.novaDescricao, conta_contabil_id: contaContabilId, numero_boleto: d.novoNumeroBoleto
+      }, { id: target.id, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento), conta_contabil_id: target.conta_contabil_id, numero_boleto: target.numero_boleto });
       return res.status(200).json({
         ok: false,
         bloqueado_por_guarda: true,
         mensagem: 'Confirme a edição antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
         codigo_confirmacao: codigo,
-        alvo: { id: target.id, fornecedor: target.fornecedor, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento) }
+        alvo: { id: target.id, fornecedor: target.fornecedor, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento), numero_boleto_atual: target.numero_boleto || null, novo_numero_boleto: d.novoNumeroBoleto }
       });
     }
 
@@ -597,7 +602,7 @@ export async function handleMuseEditarLancamento(req, res) {
       UPDATE transactions
       SET ${setClause}, updated_at = NOW(), updated_by = ${uid}
       WHERE id = ${target.id}
-      RETURNING id, fornecedor, descricao, empresa, valor, status, conta_contabil_id, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+      RETURNING id, fornecedor, descricao, empresa, valor, status, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
     `;
 
     try {

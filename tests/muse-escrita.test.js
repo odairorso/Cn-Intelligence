@@ -45,13 +45,14 @@ test('parseEditarInput valida entrada de edição', () => {
   const r = parseEditarInput({
     id: 'abc-123', fornecedor: 'Hapvida', valor_atual: 100.5, vencimento: '2027-01-15',
     nova_empresa: 'CN', novo_valor: 150, novo_vencimento: '2027-02-15', nova_descricao: 'Novo desc',
-    nova_conta_contabil: '3.2', confirmacao: true, codigo_confirmacao: 'abc'
+    nova_conta_contabil: '3.2', numero_boleto: '020.960.030', confirmacao: true, codigo_confirmacao: 'abc'
   });
   assert.equal(r.ok, true);
   assert.equal(r.data.id, 'abc-123');
   assert.equal(r.data.novaEmpresa, 'CN');
   assert.equal(r.data.novoValor, 150);
   assert.equal(r.data.novoVencimento, '2027-02-15');
+  assert.equal(r.data.novoNumeroBoleto, '020.960.030');
   assert.equal(r.data.confirmacao, true);
 
   // Inválido: sem identificação
