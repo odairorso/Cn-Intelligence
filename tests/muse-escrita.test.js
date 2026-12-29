@@ -5,6 +5,7 @@ import {
   parseEditarInput,
   parseTransferenciaInput,
   parseCriarReceitaInput,
+  parseExcluirLancamentoInput,
 } from '../api/_handlers/muse.js';
 
 test('parseBaixaInput valida entrada de baixa', () => {
@@ -99,5 +100,17 @@ test('parseCriarReceitaInput valida entrada de criação de receita', () => {
   // Inválido: valor negativo
   assert.equal(parseCriarReceitaInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: -10, vencimento: '2027-01-15' }).ok, false);
   // Inválido: vencimento errado
-  assert.equal(parseCriarReceitaInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: 10, vencimento: '15/01/2027' }).ok, false);
-});
+    assert.equal(parseCriarReceitaInput({ fornecedor: 'X', descricao: 'D', empresa: 'CN', valor: 10, vencimento: '15/01/2027' }).ok, false);
+  });
+
+  test('parseExcluirLancamentoInput valida entrada de exclusão', () => {
+    const r = parseExcluirLancamentoInput({ id: 'abc-123', confirmacao: true, codigo_confirmacao: 'xyz' });
+    assert.equal(r.ok, true);
+    assert.equal(r.data.id, 'abc-123');
+    assert.equal(r.data.confirmacao, true);
+
+    // Inválido: sem id
+    assert.equal(parseExcluirLancamentoInput({}).ok, false);
+    // Inválido: id vazio
+    assert.equal(parseExcluirLancamentoInput({ id: '' }).ok, false);
+  });

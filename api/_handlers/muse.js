@@ -768,3 +768,87 @@ export async function handleMuseCriarReceita(req, res) {
     return res.status(500).json({ error: 'Erro ao criar receita.' });
   }
 }
+
+// ─── POST /api?route=muse-excluir-lancamento ────────────────────────────────
+// Corpo JSON: { id, confirmacao?, codigo_confirmacao? }
+// Exclusão lógica: define deleted_at = NOW() e updated_at/updated_by.
+// NÃO remove o registro fisicamente.
+export function parseExcluirLancamentoInput(body = {}) {
+  const id = body.id && String(body.id).trim() || null;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!id) errors.push('id é obrigatório');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { id, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseExcluirLancamento(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseExcluirLancamentoInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // Busca o lançamento existente (não deletado)
+    const rows = await sql`
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, status, tipo, banco, deleted_at
+      FROM transactions
+      WHERE uid = ${uid} AND id = ${d.id} AND deleted_at IS NULL
+      LIMIT 1
+    `;
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Lançamento não encontrado ou já foi excluído.' });
+    }
+    const target = rows[0];
+
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-excluir', {
+        id: target.id, fornecedor: target.fornecedor, descricao: target.descricao,
+        empresa: target.empresa, valor: Number(target.valor), status: target.status,
+        tipo: target.tipo
+      }, { id: target.id, status: target.status, deleted_at: target.deleted_at });
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a exclusão antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { id: target.id, fornecedor: target.fornecedor, descricao: target.descricao, empresa: target.empresa, valor: Number(target.valor), status: target.status }
+      });
+    }
+
+    if (d.codigoConfirmacao) {
+      const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+      if (!pendente || pendente.acao !== 'muse-excluir') {
+        return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+      }
+    }
+
+    // Exclusão lógica: define deleted_at
+    const updated = await sql`
+      UPDATE transactions
+      SET deleted_at = NOW(), updated_at = NOW(), updated_by = ${uid}
+      WHERE id = ${target.id} AND deleted_at IS NULL
+      RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, deleted_at
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_EXCLUIR', 'transactions', ${String(target.id)}, ${JSON.stringify(target)}, ${JSON.stringify(updated[0])})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-excluir-lancamento] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(200).json({ ok: true, excluido: updated[0] });
+  } catch (e) {
+    console.error('[muse-excluir-lancamento] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao excluir lançamento.', detalhe: e?.message || String(e) });
+  }
+}

@@ -349,7 +349,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento']);
   if (!publicRoutes.has(route)) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -438,6 +438,7 @@ export default async function handler(req, res) {
         case 'muse-editar-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseEditarLancamento(req, res); }
         case 'muse-transferencia-bancos': { const m = await import('./_handlers/muse.js'); return m.handleMuseTransferenciaBancos(req, res); }
         case 'muse-criar-receita': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarReceita(req, res); }
+        case 'muse-excluir-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseExcluirLancamento(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }
