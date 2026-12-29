@@ -594,6 +594,19 @@ export async function confirmExtratoSession({
             [item.ordemExtrato, item.loteId]
           );
           resumoExec.ordem_ajustada_existentes += 1;
+        } else if (Array.isArray(item.transactionIds) && item.transactionIds.length >= 2) {
+          const loteAutoId = crypto.randomUUID();
+          const descAuto = String(item.textoBanco || `Lote agrupado (${item.transactionIds.length} itens)`).slice(0, 160);
+          await client.query(
+            `UPDATE transactions
+             SET ordem_extrato = $1,
+                 conciliado_ofx = true,
+                 lote_pagamento_id = COALESCE(lote_pagamento_id, $2),
+                 lote_pagamento_descricao = COALESCE(lote_pagamento_descricao, $3)
+             WHERE id = ANY($4::uuid[]) AND deleted_at IS NULL`,
+            [item.ordemExtrato, loteAutoId, descAuto, item.transactionIds]
+          );
+          resumoExec.ordem_ajustada_existentes += 1;
         } else {
           resumoExec.ignorados += 1;
         }
@@ -619,6 +632,39 @@ export async function confirmExtratoSession({
           resumoExec.ignorados += 1;
           continue;
         }
+      }
+
+      // 2a) PROPOR_BAIXA em lote -> baixa vários títulos pendentes agrupados em 1 linha no extrato
+      if (item.situacao === 'PROPOR_BAIXA' && Array.isArray(item.propostaBaixaLote?.ids) && item.propostaBaixaLote.ids.length >= 2) {
+        const loteId = crypto.randomUUID();
+        const descLote = String(item.propostaBaixaLote.descricao_lote || item.textoBanco || `Lote (${item.propostaBaixaLote.ids.length} itens)`).slice(0, 160);
+        const upd = await client.query(
+          `UPDATE transactions
+           SET status = 'PAGO',
+               pagamento = $1,
+               banco = $2,
+               lote_pagamento_id = $3,
+               lote_pagamento_descricao = $4,
+               ordem_extrato = $5,
+               conciliado_ofx = true,
+               paid_at = NOW(),
+               updated_at = NOW(),
+               updated_by = $6
+           WHERE id = ANY($7::uuid[]) AND deleted_at IS NULL AND status != 'PAGO'
+           RETURNING id, fornecedor, valor, banco, pagamento`,
+          [item.data, bancoNome, loteId, descLote, item.ordemExtrato, uid, item.propostaBaixaLote.ids]
+        );
+        if (upd.rows.length > 0) {
+          resumoExec.baixados += upd.rows.length;
+          await client.query(
+            `INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_novos)
+             VALUES ($1, 'EXTRATO_BAIXA_LOTE', 'transactions', $2, $3)`,
+            [uid, String(loteId), JSON.stringify({ lote_pagamento_id: loteId, descricao_lote: descLote, qtd: upd.rows.length, ids: upd.rows.map((r) => r.id), session_id: sessionId, canal: session.canal })]
+          );
+        } else {
+          resumoExec.ignorados += 1;
+        }
+        continue;
       }
 
       // 2) PROPOR_BAIXA -> baixa título pendente sem criar outro

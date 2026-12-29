@@ -17,6 +17,37 @@ const normalizeDigits = (s) => String(s || '').replace(/\D/g, '');
 const centsKey = (v) => Math.round(Math.abs(Number(v || 0)) * 100);
 
 /**
+ * Busca subconjunto único de 2..maxItems candidatos cuja soma em centavos bate
+ * exatamente com targetCents. Retorna null se não houver ou se for ambíguo (>1 combinação).
+ */
+function findUniqueSubsetSum(candidates, targetCents, maxItems = 8) {
+  const pool = candidates.slice(0, 18);
+  if (pool.length < 2) return null;
+  const matches = [];
+
+  function dfs(startIdx, chosen, sum) {
+    if (matches.length > 1) return;
+    if (sum === targetCents && chosen.length >= 2) {
+      matches.push([...chosen]);
+      return;
+    }
+    if (sum >= targetCents || chosen.length >= maxItems) return;
+    for (let i = startIdx; i < pool.length; i += 1) {
+      const item = pool[i];
+      const nextSum = sum + item._cents;
+      if (nextSum > targetCents) continue;
+      chosen.push(item);
+      dfs(i + 1, chosen, nextSum);
+      chosen.pop();
+      if (matches.length > 1) return;
+    }
+  }
+
+  dfs(0, [], 0);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/**
  * Assinaturas das contas cadastradas do Grupo CN para detecção de Transferências (PRD Seção 7).
  * Pessoas físicas (ex: Maria SC Camacho, Elaine Cristina) NUNCA entram aqui.
  */
@@ -259,6 +290,7 @@ export function conciliarExtratoOfx({
   const fitidSet = new Set();
   const lotesMap = new Map(); // lote_pagamento_id -> { data, valorCents, direcao, qtd, descricao, ids }
   const avulsosPool = new Map(); // `${data}|${direcao}|${cents}` -> array de txs disponíveis para consumo 1-para-1
+  const avulsosByDayDir = new Map(); // `${data}|${direcao}` -> array de txs avulsas para soma de lote já pago sem lote_id
 
   for (const tx of pagosNoBanco) {
     if (tx.ofx_fitid) fitidSet.add(String(tx.ofx_fitid).trim());
@@ -286,10 +318,16 @@ export function conciliarExtratoOfx({
     } else if (!tx.ofx_fitid) {
       // Apenas lançamentos antigos SEM ofx_fitid entram no pool de contagem data+valor
       // (títulos com FITID são casados exclusivamente pelo fitidSet, evitando contagem dupla)
-      const key = `${dt}|${direcao}|${centsKey(val)}`;
+      const itemObj = { ...tx, _used: false, _valAbs: Math.round(val * 100) / 100, _cents: centsKey(val) };
+      const key = `${dt}|${direcao}|${itemObj._cents}`;
       const list = avulsosPool.get(key) || [];
-      list.push({ ...tx, _used: false, _valAbs: Math.round(val * 100) / 100 });
+      list.push(itemObj);
       avulsosPool.set(key, list);
+
+      const dayKey = `${dt}|${direcao}`;
+      const dayList = avulsosByDayDir.get(dayKey) || [];
+      dayList.push(itemObj);
+      avulsosByDayDir.set(dayKey, dayList);
     }
   }
 
@@ -358,6 +396,25 @@ export function conciliarExtratoOfx({
       }
     }
 
+    // C2) Já lançados e pagos no mesmo dia sem lote_pagamento_id cuja soma bate exatamente com o débito/crédito
+    const dayAvulsos = (avulsosByDayDir.get(`${mov.data}|${mov.direcao}`) || []).filter(
+      (t) => !t._used && t._cents > 0 && t._cents < movCents
+    );
+    if (dayAvulsos.length >= 2) {
+      const matchedPagos = findUniqueSubsetSum(dayAvulsos, movCents, 8);
+      if (matchedPagos) {
+        for (const t of matchedPagos) t._used = true;
+        contadores.JA_PAGO += 1;
+        itens.push({
+          ...mov,
+          situacao: 'JA_PAGO',
+          motivoConciliacao: `Já pago no sistema em ${matchedPagos.length} lançamentos individuais que somam R$ ${mov.valorAbs.toFixed(2)}`,
+          transactionIds: matchedPagos.map((t) => t.id),
+        });
+        continue;
+      }
+    }
+
     // D) Pix rejeitado (ou o envio pareado com rejeição) -> sempre DUVIDA para o Odair decidir
     if (mov.isPixRejeitado || mov.parPixRejeitadoFitid) {
       contadores.DUVIDA += 1;
@@ -416,6 +473,65 @@ export function conciliarExtratoOfx({
       });
       if (byExactValue.length > 0) {
         candPendentes = byExactValue;
+      }
+    }
+
+    // 3ª tentativa (baixa agrupada em lote): quando 2 a 8 títulos pendentes da mesma empresa
+    // (dentro de ±20 dias) somam exatamente o valor do débito/crédito no extrato (ex: folha/férias).
+    if (candPendentes.length === 0 && movCents >= 100) {
+      const movTime = mov.data ? new Date(`${mov.data}T12:00:00Z`).getTime() : 0;
+      const nearby = pendentesPool.filter((p) => {
+        if (p._used) return false;
+        if (p._direcao !== mov.direcao) return false;
+        if (p._cents <= 0 || p._cents >= movCents) return false;
+        if (!movTime || !p.vencimento) return true;
+        const vencTime = new Date(`${String(p.vencimento).slice(0, 10)}T12:00:00Z`).getTime();
+        return Math.abs(movTime - vencTime) / 86_400_000 <= 20;
+      });
+      if (nearby.length >= 2) {
+        const byEmpresa = new Map();
+        for (const p of nearby) {
+          const empKey = normalizeText(p.empresa || 'SEM_EMPRESA');
+          const arr = byEmpresa.get(empKey) || [];
+          arr.push(p);
+          byEmpresa.set(empKey, arr);
+        }
+        const subsetHits = [];
+        for (const group of byEmpresa.values()) {
+          if (group.length < 2) continue;
+          group.sort((a, b) => {
+            const da = Math.abs(new Date(`${String(a.vencimento || mov.data).slice(0, 10)}T12:00:00Z`).getTime() - movTime);
+            const db = Math.abs(new Date(`${String(b.vencimento || mov.data).slice(0, 10)}T12:00:00Z`).getTime() - movTime);
+            return da - db;
+          });
+          const hit = findUniqueSubsetSum(group, movCents, 8);
+          if (hit) subsetHits.push(hit);
+        }
+        if (subsetHits.length === 1) {
+          const matchedGroup = subsetHits[0];
+          for (const p of matchedGroup) p._used = true;
+          contadores.PROPOR_BAIXA += 1;
+          itens.push({
+            ...mov,
+            situacao: 'PROPOR_BAIXA',
+            motivoConciliacao: `Baixa em lote agrupado (${matchedGroup.length} títulos pendentes que somam R$ ${mov.valorAbs.toFixed(2)})`,
+            propostaBaixaLote: {
+              ids: matchedGroup.map((p) => p.id),
+              total: mov.valorAbs,
+              descricao_lote: String(mov.textoBanco || `Pagamento em lote (${matchedGroup.length} itens)`).slice(0, 160),
+              itens: matchedGroup.map((p) => ({
+                id: p.id,
+                fornecedor: p.fornecedor,
+                descricao: p.descricao,
+                empresa: p.empresa,
+                valor: Number(p.valor),
+                vencimento: p.vencimento,
+                conta_contabil_id: p.conta_contabil_id || null,
+              })),
+            },
+          });
+          continue;
+        }
       }
     }
 

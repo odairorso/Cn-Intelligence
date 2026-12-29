@@ -161,3 +161,42 @@ test('conciliarExtratoOfx encontra título pendente por valor exato mesmo quando
   assert.equal(res.contadores.PROPOR_BAIXA, 1);
   assert.equal(res.itens[0].propostaBaixa.id, 'p-luciane');
 });
+
+test('conciliarExtratoOfx casa 4 férias pendentes separadas com 1 linha única de Folha de Pagamento (baixa em lote)', () => {
+  const ofxFerias = `OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>1<ACCTID>42617-2</BANKACCTFROM><BANKTRANLIST>
+  <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261218<TRNAMT>-1322.34<FITID>FIT-FERIAS-1<NAME>Folha de Pagamento<MEMO>Folha de Pagamento</STMTTRN>
+  </BANKTRANLIST></OFX>`;
+  const parsed = parseOfxExtrato(ofxFerias, MOCK_BANKS);
+  const res = conciliarExtratoOfx({
+    parsedOfx: parsed,
+    pagosNoBanco: [],
+    pendentesAbertos: [
+      { id: 'f-1', fornecedor: 'VALDENIRA CARMINATTI DA SILVA', descricao: 'Férias 1', empresa: 'POLO DE ITAQUIRAI', tipo: 'DESPESA', valor: 394.47, vencimento: '2026-12-18', conta_contabil_id: 40 },
+      { id: 'f-2', fornecedor: 'Vitoria Stephanie de Campos Da', descricao: 'Férias 1', empresa: 'POLO DE ITAQUIRAI', tipo: 'DESPESA', valor: 270.17, vencimento: '2026-12-18', conta_contabil_id: 40 },
+      { id: 'f-3', fornecedor: 'VALDENIRA CARMINATTI DA SILVA', descricao: 'Férias 2', empresa: 'POLO DE ITAQUIRAI', tipo: 'DESPESA', valor: 387.53, vencimento: '2026-12-31', conta_contabil_id: 40 },
+      { id: 'f-4', fornecedor: 'Vitoria Stephanie de Campos Da', descricao: 'Férias 2', empresa: 'POLO DE ITAQUIRAI', tipo: 'DESPESA', valor: 270.17, vencimento: '2026-12-31', conta_contabil_id: 40 },
+    ],
+  });
+  assert.equal(res.contadores.PROPOR_BAIXA, 1);
+  assert.deepEqual(res.itens[0].propostaBaixaLote.ids.sort(), ['f-1', 'f-2', 'f-3', 'f-4']);
+});
+
+test('conciliarExtratoOfx reconhece 4 lançamentos já pagos individualmente no mesmo dia sem propor duplicidade', () => {
+  const ofxFerias = `OFXHEADER:100\n<OFX><BANKACCTFROM><BANKID>1<ACCTID>42617-2</BANKACCTFROM><BANKTRANLIST>
+  <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261218<TRNAMT>-1322.34<FITID>FIT-FERIAS-2<NAME>Folha de Pagamento<MEMO>Folha de Pagamento</STMTTRN>
+  </BANKTRANLIST></OFX>`;
+  const parsed = parseOfxExtrato(ofxFerias, MOCK_BANKS);
+  const res = conciliarExtratoOfx({
+    parsedOfx: parsed,
+    pagosNoBanco: [
+      { id: 'p-1', fornecedor: 'VALDENIRA', tipo: 'DESPESA', valor: 394.47, juros: 0, pagamento: '2026-12-18' },
+      { id: 'p-2', fornecedor: 'Vitoria', tipo: 'DESPESA', valor: 270.17, juros: 0, pagamento: '2026-12-18' },
+      { id: 'p-3', fornecedor: 'VALDENIRA', tipo: 'DESPESA', valor: 387.53, juros: 0, pagamento: '2026-12-18' },
+      { id: 'p-4', fornecedor: 'Vitoria', tipo: 'DESPESA', valor: 270.17, juros: 0, pagamento: '2026-12-18' },
+    ],
+    pendentesAbertos: [],
+  });
+  assert.equal(res.contadores.JA_PAGO, 1);
+  assert.equal(res.contadores.PROPOR_NOVO, 0);
+  assert.deepEqual(res.itens[0].transactionIds.sort(), ['p-1', 'p-2', 'p-3', 'p-4']);
+});
