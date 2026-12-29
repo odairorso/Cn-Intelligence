@@ -770,8 +770,11 @@ export async function handleMuseCriarReceita(req, res) {
 }
 
 // ─── GET /api?route=muse-banco-extrato ──────────────────────────────────────
-// Devolve lançamentos pagos de um banco, na ordem do extrato (data de pagamento).
+// Devolve lançamentos pagos de um banco, na MESMA ordem da aba Bancos da tela.
 // Query params: banco (obrigatório), inicio (opcional, YYYY-MM-DD), fim (opcional, YYYY-MM-DD)
+// Ordenação igual à tela: data de exibição (pagamento||vencimento) ASC,
+// hora de gravação (paid_at||created_at) ASC, id ASC.
+// Retorna: id, pagamento, fornecedor, descricao, empresa, tipo, valor, banco.
 export async function handleMuseBancoExtrato(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
@@ -791,28 +794,31 @@ export async function handleMuseBancoExtrato(req, res) {
       return res.status(400).json({ error: 'Banco não encontrado.', banco_informado: banco });
     }
 
-    // Monta filtro de data se informado
+    // Filtro de data opcional (inicio/fim) — usa data de exibição (pagamento||vencimento)
     let dataFilter = sql``;
-    if (inicio) dataFilter = sql`AND t.pagamento >= ${inicio}`;
-    if (fim) dataFilter = sql`${dataFilter} AND t.pagamento <= ${fim}`;
+    if (inicio) dataFilter = sql`AND COALESCE(t.pagamento, t.vencimento) >= ${inicio}`;
+    if (fim) dataFilter = sql`${dataFilter} AND COALESCE(t.pagamento, t.vencimento) <= ${fim}`;
 
     const rows = await sql`
       SELECT
         t.id,
-        TO_CHAR(t.pagamento, 'YYYY-MM-DD') AS pagamento,
+        TO_CHAR(COALESCE(t.pagamento, t.vencimento), 'YYYY-MM-DD') AS pagamento,
         t.fornecedor,
         t.descricao,
         t.empresa,
         t.tipo,
-        t.valor::numeric AS valor
+        t.valor::numeric AS valor,
+        t.banco
       FROM transactions t
       WHERE t.uid = ${uid}
         AND t.deleted_at IS NULL
         AND t.status = 'PAGO'
-        AND t.pagamento IS NOT NULL
         AND regexp_replace(upper(coalesce(t.banco, '')), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(coalesce(${bancoRes}, '')), '[^A-Z0-9]', '', 'g')
         ${dataFilter}
-      ORDER BY t.pagamento ASC, t.paid_at ASC, t.id ASC
+      ORDER BY
+        COALESCE(t.pagamento, t.vencimento) ASC,
+        COALESCE(t.paid_at, t.created_at) ASC,
+        t.id ASC
     `;
 
     return res.json({
