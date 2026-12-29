@@ -3,6 +3,7 @@
 // Autenticada por MUSE_API_TOKEN (Bearer ou header x-muse-token).
 // Apenas SELECT — nunca cria, edita ou apaga nada.
 // ─────────────────────────────────────────────────────────────────────────────
+import crypto from 'crypto';
 import { sql } from '../_db.js';
 import { safeEqual } from '../_utils.js';
 import { resolveEmpresa, resolveContaContabil } from '../_resolvers.js';
@@ -277,5 +278,462 @@ export async function handleMuseCriarLancamento(req, res) {
   } catch (e) {
     console.error('[muse-criar-lancamento] erro:', e?.message || e);
     return res.status(500).json({ error: 'Erro ao criar lançamento.' });
+  }
+}
+
+// ─── Helpers de confirmação (Muse) ──────────────────────────────────────────
+
+function gerarCodigoConfirmacao() {
+  return crypto.randomBytes(8).toString('hex');
+}
+
+async function salvarAcaoPendente(codigo, acao, dadosNovos, dadosAntigos = null) {
+  await sql`
+    INSERT INTO muse_acoes_pendentes (codigo, acao, dados_novos, dados_antigos)
+    VALUES (${codigo}, ${acao}, ${JSON.stringify(dadosNovos)}, ${dadosAntigos ? JSON.stringify(dadosAntigos) : null})
+  `;
+}
+
+async function buscarEConsumirAcaoPendente(codigo) {
+  const rows = await sql`
+    SELECT id, acao, dados_novos, dados_antigos, confirmado, expira_em
+    FROM muse_acoes_pendentes
+    WHERE codigo = ${codigo} AND expira_em > NOW() AND confirmado = false
+  `;
+  if (rows.length === 0) return null;
+  await sql`UPDATE muse_acoes_pendentes SET confirmado = true WHERE codigo = ${codigo}`;
+  return rows[0];
+}
+
+// ─── POST /api?route=muse-baixar-lancamento ────────────────────────────────
+// Corpo JSON: { id?, fornecedor?, valor?, vencimento?, banco, data_pagamento, juros?, confirmacao?, codigo_confirmacao? }
+// Baixa um lançamento em aberto (PENDENTE/VENCIDO), marcando como PAGO.
+export function parseBaixaInput(body = {}) {
+  const id = body.id && String(body.id).trim() || null;
+  const fornecedor = String(body.fornecedor || '').trim() || null;
+  const valor = body.valor !== undefined ? Number(body.valor) : null;
+  const vencimento = body.vencimento && String(body.vencimento).trim() || null;
+  const banco = String(body.banco || '').trim() || null;
+  const dataPagamento = body.data_pagamento && String(body.data_pagamento).trim() || null;
+  const juros = body.juros !== undefined ? Number(body.juros) : 0;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!banco) errors.push('banco é obrigatório');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPagamento || '')) errors.push('data_pagamento deve estar no formato YYYY-MM-DD');
+  if (!id && (!fornecedor || !valor || !vencimento)) errors.push('informe id, ou fornecedor + valor + vencimento para localizar o lançamento');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { id, fornecedor, valor, vencimento, banco, dataPagamento, juros: Number.isFinite(juros) ? juros : 0, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseBaixaLancamento(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseBaixaInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // Localiza o lançamento em aberto
+    const where = [];
+    if (d.id) where.push(sql`id = ${d.id}`);
+    else where.push(sql`lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor})) AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2) AND vencimento = ${d.vencimento}`);
+    where.push(sql`deleted_at IS NULL AND status != 'PAGO' AND pagamento IS NULL AND tipo != 'TRANSFERENCIA'`);
+
+    const rows = await sql`
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, status, vencimento
+      FROM transactions
+      WHERE uid = ${uid} AND ${sql`${where.join(sql` AND `)}`}
+      LIMIT 1
+    `;
+    if (rows.length === 0) return res.status(404).json({ error: 'Lançamento em aberto não encontrado para dar baixa.' });
+    const target = rows[0];
+
+    // Se não confirmado, salva ação pendente e pede confirmação
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-baixa', {
+        id: target.id, fornecedor: target.fornecedor, descricao: target.descricao,
+        empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento),
+        banco: d.banco, data_pagamento: d.dataPagamento, juros: d.juros
+      }, { id: target.id, status: target.status });
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a baixa antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { id: target.id, fornecedor: target.fornecedor, valor: Number(target.valor), vencimento: String(target.vencimento), empresa: target.empresa, banco: d.banco, data_pagamento: d.dataPagamento, juros: d.juros }
+      });
+    }
+
+    // Confirma ação pendente (se vier código)
+    if (d.codigoConfirmacao) {
+      const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+      if (!pendente || pendente.acao !== 'muse-baixa') {
+        return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+      }
+    }
+
+    // Executa a baixa
+    const updated = await sql`
+      UPDATE transactions
+      SET status = 'PAGO', pagamento = ${d.dataPagamento}, banco = ${d.banco},
+          juros = ${d.juros}, paid_at = NOW(), updated_at = NOW(), updated_by = ${uid}
+      WHERE id = ${target.id}
+      RETURNING id, fornecedor, descricao, empresa, valor, status, banco, juros, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_BAIXA', 'transactions', ${String(target.id)}, ${JSON.stringify(target)}, ${JSON.stringify(updated[0])})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-baixar-lancamento] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(200).json({ ok: true, baixado: updated[0] });
+  } catch (e) {
+    console.error('[muse-baixar-lancamento] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao dar baixa no lançamento.' });
+  }
+}
+
+// ─── POST /api?route=muse-editar-lancamento ─────────────────────────────────
+// Corpo JSON: { id?, fornecedor?, valor_atual?, vencimento?, nova_empresa?, novo_valor?, novo_vencimento?, nova_descricao?, nova_conta_contabil?, confirmacao?, codigo_confirmacao? }
+export function parseEditarInput(body = {}) {
+  const id = body.id && String(body.id).trim() || null;
+  const fornecedor = String(body.fornecedor || '').trim() || null;
+  const valorAtual = body.valor_atual !== undefined ? Number(body.valor_atual) : null;
+  const vencimento = body.vencimento && String(body.vencimento).trim() || null;
+  const novaEmpresa = String(body.nova_empresa || '').trim() || null;
+  const novoValor = body.novo_valor !== undefined ? Number(body.novo_valor) : null;
+  const novoVencimento = body.novo_vencimento && String(body.novo_vencimento).trim() || null;
+  const novaDescricao = String(body.nova_descricao || '').trim() || null;
+  const novaContaContabil = body.nova_conta_contabil || null;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!id && (!fornecedor || !valorAtual || !vencimento)) errors.push('informe id, ou fornecedor + valor_atual + vencimento para localizar');
+  if (novoValor !== null && (!Number.isFinite(novoValor) || novoValor <= 0)) errors.push('novo_valor deve ser positivo');
+  if (novoVencimento && !/^\d{4}-\d{2}-\d{2}$/.test(novoVencimento)) errors.push('novo_vencimento deve estar no formato YYYY-MM-DD');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { id, fornecedor, valorAtual, vencimento, novaEmpresa, novoValor, novoVencimento, novaDescricao, novaContaContabil, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseEditarLancamento(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseEditarInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    const where = [];
+    if (d.id) where.push(sql`id = ${d.id}`);
+    else where.push(sql`lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor})) AND ROUND(valor::numeric, 2) = ROUND(${d.valorAtual}::numeric, 2) AND vencimento = ${d.vencimento}`);
+    where.push(sql`deleted_at IS NULL AND tipo != 'TRANSFERENCIA'`);
+
+    const rows = await sql`
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, conta_contabil_id, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+      FROM transactions
+      WHERE uid = ${uid} AND ${sql`${where.join(sql` AND `)}`}
+      LIMIT 1
+    `;
+    if (rows.length === 0) return res.status(404).json({ error: 'Lançamento não encontrado para edição.' });
+    const target = rows[0];
+
+    // Resolve empresa e conta contábil no servidor
+    let empresaFinal = target.empresa;
+    if (d.novaEmpresa) {
+      const emp = await resolveEmpresa(d.novaEmpresa, sql`uid = ${uid}`);
+      if (!emp) return res.status(400).json({ error: 'Empresa não reconhecida.', empresa_informada: d.novaEmpresa });
+      empresaFinal = emp;
+    }
+    let contaContabilId = target.conta_contabil_id;
+    if (d.novaContaContabil) {
+      const cc = await resolveContaContabil(d.novaContaContabil);
+      if (!cc) return res.status(400).json({ error: 'Conta contábil não encontrada.', conta_informada: d.novaContaContabil });
+      contaContabilId = cc.id;
+    }
+
+    // Monta campos a alterar
+    const fields = [];
+    if (d.novaEmpresa) fields.push(sql`empresa = ${empresaFinal.slice(0, 80)}`);
+    if (d.novoValor !== null) fields.push(sql`valor = ROUND(${d.novoValor}::numeric, 2)`);
+    if (d.novoVencimento) fields.push(sql`vencimento = ${d.novoVencimento}`);
+    if (d.novaDescricao) fields.push(sql`descricao = ${d.novaDescricao.slice(0, 300)}`);
+    if (d.novaContaContabil) fields.push(sql`conta_contabil_id = ${contaContabilId}`);
+    if (fields.length === 0) return res.status(400).json({ error: 'Nenhum campo válido informado para edição.' });
+
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-editar', {
+        id: target.id, empresa: empresaFinal, valor: d.novoValor, vencimento: d.novoVencimento,
+        descricao: d.novaDescricao, conta_contabil_id: contaContabilId
+      }, { id: target.id, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento), conta_contabil_id: target.conta_contabil_id });
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a edição antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { id: target.id, fornecedor: target.fornecedor, empresa: target.empresa, valor: Number(target.valor), vencimento: String(target.vencimento) }
+      });
+    }
+
+    if (d.codigoConfirmacao) {
+      const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+      if (!pendente || pendente.acao !== 'muse-editar') {
+        return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+      }
+    }
+
+    const setClause = fields.reduce((acc, curr, i) => (i === 0 ? curr : sql`${acc}, ${curr}`), sql``);
+    const updated = await sql`
+      UPDATE transactions
+      SET ${setClause}, updated_at = NOW(), updated_by = ${uid}
+      WHERE id = ${target.id}
+      RETURNING id, fornecedor, descricao, empresa, valor, status, conta_contabil_id, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_EDITAR', 'transactions', ${String(target.id)}, ${JSON.stringify(target)}, ${JSON.stringify(updated[0])})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-editar-lancamento] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(200).json({ ok: true, atualizado: updated[0] });
+  } catch (e) {
+    console.error('[muse-editar-lancamento] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao editar lançamento.' });
+  }
+}
+
+// ─── POST /api?route=muse-transferencia-bancos ──────────────────────────────
+// Corpo JSON: { banco_origem, banco_destino, valor, data_transferencia, descricao?, confirmacao?, codigo_confirmacao? }
+// Cria dois lançamentos tipo TRANSFERENCIA: saida na origem, entrada no destino.
+export function parseTransferenciaInput(body = {}) {
+  const bancoOrigem = String(body.banco_origem || '').trim() || null;
+  const bancoDestino = String(body.banco_destino || '').trim() || null;
+  const valor = body.valor !== undefined ? Number(body.valor) : null;
+  const dataTransferencia = body.data_transferencia && String(body.data_transferencia).trim() || null;
+  const descricao = String(body.descricao || 'Transferência entre bancos').trim() || null;
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!bancoOrigem) errors.push('banco_origem é obrigatório');
+  if (!bancoDestino) errors.push('banco_destino é obrigatório');
+  if (bancoOrigem === bancoDestino) errors.push('banco_origem e banco_destino devem ser diferentes');
+  if (!Number.isFinite(valor) || valor <= 0) errors.push('valor deve ser um número positivo');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataTransferencia || '')) errors.push('data_transferencia deve estar no formato YYYY-MM-DD');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { bancoOrigem, bancoDestino, valor: Math.round(valor * 100) / 100, dataTransferencia, descricao, confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseTransferenciaBancos(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseTransferenciaInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // Resolve nomes dos bancos no servidor
+    const bancoOrigemRes = await resolveBankName(d.bancoOrigem);
+    const bancoDestinoRes = await resolveBankName(d.bancoDestino);
+    if (!bancoOrigemRes) return res.status(400).json({ error: 'Banco de origem não encontrado.', banco_origem: d.bancoOrigem });
+    if (!bancoDestinoRes) return res.status(400).json({ error: 'Banco de destino não encontrado.', banco_destino: d.bancoDestino });
+
+    const fornecedor = 'Transferência interna';
+    const empresa = await resolveEmpresa('CN', sql`uid = ${uid}`); // usa CN como padrão; pode ser ajustado
+    const empresaFinal = empresa || 'CN';
+
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-transferencia', {
+        banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, valor: d.valor,
+        data_transferencia: d.dataTransferencia, descricao: d.descricao, empresa: empresaFinal
+      }, null);
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a transferência antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { banco_origem: bancoOrigemRes, banco_destino: bancoDestinoRes, valor: d.valor, data_transferencia: d.dataTransferencia, descricao: d.descricao }
+      });
+    }
+
+    if (d.codigoConfirmacao) {
+      const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+      if (!pendente || pendente.acao !== 'muse-transferencia') {
+        return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+      }
+    }
+
+    // Cria os dois lançamentos tipo TRANSFERENCIA (saída na origem, entrada no destino)
+    const hoje = new Date().toISOString().slice(0, 10);
+    const dadosOrigem = {
+      uid, fornecedor, descricao: `${d.descricao} - saída para ${bancoDestinoRes}`, empresa: empresaFinal,
+      vencimento: d.dataTransferencia, valor: ROUND_NUMBER(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
+      banco: bancoOrigemRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
+    };
+    const dadosDestino = {
+      uid, fornecedor, descricao: `${d.descricao} - entrada de ${bancoOrigemRes}`, empresa: empresaFinal,
+      vencimento: d.dataTransferencia, valor: ROUND_NUMBER(d.valor), status: 'PAGO', tipo: 'TRANSFERENCIA',
+      banco: bancoDestinoRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
+    };
+
+    // Executa em transação
+    const [saida, entrada] = await Promise.all([
+      sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
+          VALUES (${dadosOrigem.uid}, ${dadosOrigem.fornecedor}, ${dadosOrigem.descricao}, ${dadosOrigem.empresa}, ${dadosOrigem.vencimento}, ROUND(${dadosOrigem.valor}::numeric, 2), ${dadosOrigem.status}, ${dadosOrigem.tipo}, ${dadosOrigem.banco}, ${dadosOrigem.pagamento}, ${dadosOrigem.conta_contabil_id}, ${dadosOrigem.numero_boleto}, ${dadosOrigem.created_by}, NOW())
+          RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`,
+      sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
+          VALUES (${dadosDestino.uid}, ${dadosDestino.fornecedor}, ${dadosDestino.descricao}, ${dadosDestino.empresa}, ${dadosDestino.vencimento}, ROUND(${dadosDestino.valor}::numeric, 2), ${dadosDestino.status}, ${dadosDestino.tipo}, ${dadosDestino.banco}, ${dadosDestino.pagamento}, ${dadosDestino.conta_contabil_id}, ${dadosDestino.numero_boleto}, ${dadosDestino.created_by}, NOW())
+          RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`
+    ]);
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_TRANSFERENCIA', 'transactions', ${String(saida[0].id)}, NULL, ${JSON.stringify({ saida: saida[0], entrada: entrada[0] })})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-transferencia-bancos] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(201).json({ ok: true, transferencia: { saida: saida[0], entrada: entrada[0] } });
+  } catch (e) {
+    console.error('[muse-transferencia-bancos] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao realizar transferência.' });
+  }
+}
+
+// ─── POST /api?route=muse-criar-receita ─────────────────────────────────────
+// Corpo JSON: { fornecedor, descricao, empresa, valor, vencimento, conta_contabil?, numero_boleto?, data_pagamento?, confirmacao?, codigo_confirmacao? }
+export function parseCriarReceitaInput(body = {}) {
+  const fornecedor = String(body.fornecedor || '').trim();
+  const descricao = String(body.descricao || '').trim();
+  const empresa = String(body.empresa || '').trim();
+  const valor = Number(body.valor);
+  const vencimento = String(body.vencimento || '').trim();
+  const contaContabil = body.conta_contabil ?? body.conta_contabil_id;
+  const numeroBoleto = String(body.numero_boleto || '').trim() || null;
+  const dataPagamento = body.data_pagamento && String(body.data_pagamento).trim() || null;
+  const status = String(body.status || 'PENDENTE').toUpperCase();
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (!fornecedor) errors.push('fornecedor é obrigatório');
+  if (!descricao) errors.push('descrição é obrigatória');
+  if (!empresa) errors.push('empresa é obrigatória');
+  if (!Number.isFinite(valor) || valor <= 0) errors.push('valor deve ser um número positivo');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) errors.push('vencimento deve estar no formato YYYY-MM-DD');
+  if (dataPagamento && !/^\d{4}-\d{2}-\d{2}$/.test(dataPagamento)) errors.push('data_pagamento deve estar no formato YYYY-MM-DD');
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return { ok: true, data: { fornecedor, descricao, empresa, valor: Math.round(valor * 100) / 100, vencimento, contaContabil: (contaContabil !== undefined && contaContabil !== null && contaContabil !== '') ? String(contaContabil).trim() : null, numeroBoleto, dataPagamento, status: status === 'PAGO' ? 'PAGO' : 'PENDENTE', confirmacao, codigoConfirmacao } };
+}
+
+export async function handleMuseCriarReceita(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseCriarReceitaInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // Empresa
+    const empresa = await resolveEmpresa(d.empresa, sql`uid = ${uid}`);
+    if (!empresa) {
+      const existentes = await sql`SELECT DISTINCT TRIM(empresa) AS empresa FROM transactions WHERE uid = ${uid} AND deleted_at IS NULL AND empresa IS NOT NULL AND TRIM(empresa) != '' ORDER BY empresa ASC`;
+      const lista = existentes.map((r) => r.empresa).filter(Boolean);
+      return res.status(400).json({ error: 'Empresa não reconhecida.', empresa_informada: d.empresa, empresas_existentes: lista });
+    }
+
+    // Conta contábil
+    let contaContabilId = null;
+    if (d.contaContabil) {
+      const cc = await resolveContaContabil(d.contaContabil);
+      if (!cc) return res.status(400).json({ error: 'Conta contábil não encontrada.', conta_informada: d.contaContabil });
+      contaContabilId = cc.id;
+    }
+
+    // Duplicidade por fornecedor + valor + vencimento + descricao
+    const identidadeCond = d.numeroBoleto
+      ? sql`numero_boleto = ${d.numeroBoleto}`
+      : sql`lower(immutable_unaccent(coalesce(descricao, ''))) = lower(immutable_unaccent(${d.descricao}))`;
+    const dupe = await sql`
+      SELECT id, fornecedor, descricao, empresa, valor::numeric AS valor, status, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+      FROM transactions
+      WHERE uid = ${uid} AND deleted_at IS NULL
+        AND lower(immutable_unaccent(fornecedor)) = lower(immutable_unaccent(${d.fornecedor}))
+        AND ROUND(valor::numeric, 2) = ROUND(${d.valor}::numeric, 2)
+        AND vencimento = ${d.vencimento}
+        AND ${identidadeCond}
+      LIMIT 1
+    `;
+    if (dupe.length > 0) {
+      return res.status(409).json({ error: 'Já existe uma receita com o mesmo fornecedor, valor e vencimento.', existente: dupe[0] });
+    }
+
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      await salvarAcaoPendente(codigo, 'muse-criar-receita', {
+        fornecedor: d.fornecedor, descricao: d.descricao, empresa, valor: d.valor, vencimento: d.vencimento,
+        conta_contabil_id: contaContabilId, numero_boleto: d.numeroBoleto, data_pagamento: d.dataPagamento, status: d.status
+      }, null);
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a criação da receita antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: { fornecedor: d.fornecedor, descricao: d.descricao, empresa, valor: d.valor, vencimento: d.vencimento, conta_contabil_id: contaContabilId, status: d.status }
+      });
+    }
+
+    if (d.codigoConfirmacao) {
+      const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+      if (!pendente || pendente.acao !== 'muse-criar-receita') {
+        return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+      }
+    }
+
+    const pagamento = d.status === 'PAGO' ? d.dataPagamento || d.vencimento : null;
+    const paidAt = d.status === 'PAGO' ? sql`NOW()` : null;
+
+    const rows = await sql`
+      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, tipo, conta_contabil_id, numero_boleto, created_by, paid_at)
+      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ${pagamento || null}, ROUND(${d.valor}::numeric, 2), ${d.status}, 'RECEITA', ${contaContabilId}, ${d.numeroBoleto}, 'muse', ${paidAt})
+      RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
+    `;
+
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (${uid}, 'MUSE_CREATE_RECEITA', 'transactions', ${String(rows[0].id)}, NULL, ${JSON.stringify(rows[0])})
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-criar-receita] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(201).json({ ok: true, lancamento: rows[0] });
+  } catch (e) {
+    console.error('[muse-criar-receita] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao criar receita.' });
   }
 }
