@@ -771,7 +771,7 @@ export async function handleMuseCriarReceita(req, res) {
 
 // ─── GET /api?route=muse-banco-extrato ──────────────────────────────────────
 // Devolve lançamentos pagos de um banco, na ordem do extrato (data de pagamento).
-// Query params: banco (obrigatório), mes (opcional, 1-12), ano (opcional, YYYY)
+// Query params: banco (obrigatório), inicio (opcional, YYYY-MM-DD), fim (opcional, YYYY-MM-DD)
 export async function handleMuseBancoExtrato(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
@@ -781,8 +781,8 @@ export async function handleMuseBancoExtrato(req, res) {
     return res.status(400).json({ error: 'Parâmetro "banco" é obrigatório.' });
   }
 
-  const mes = req.query.mes ? String(req.query.mes).trim() : null;
-  const ano = req.query.ano ? String(req.query.ano).trim() : null;
+  const inicio = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.inicio || '')) ? String(req.query.inicio) : null;
+  const fim = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.fim || '')) ? String(req.query.fim) : null;
 
   try {
     // Resolve nome do banco
@@ -793,18 +793,8 @@ export async function handleMuseBancoExtrato(req, res) {
 
     // Monta filtro de data se informado
     let dataFilter = sql``;
-    if (ano && mes) {
-      const anoNum = parseInt(ano, 10);
-      const mesNum = parseInt(mes, 10);
-      if (Number.isFinite(anoNum) && Number.isFinite(mesNum) && mesNum >= 1 && mesNum <= 12) {
-        dataFilter = sql`AND EXTRACT(YEAR FROM t.pagamento) = ${anoNum} AND EXTRACT(MONTH FROM t.pagamento) = ${mesNum}`;
-      }
-    } else if (ano) {
-      const anoNum = parseInt(ano, 10);
-      if (Number.isFinite(anoNum)) {
-        dataFilter = sql`AND EXTRACT(YEAR FROM t.pagamento) = ${anoNum}`;
-      }
-    }
+    if (inicio) dataFilter = sql`AND t.pagamento >= ${inicio}`;
+    if (fim) dataFilter = sql`${dataFilter} AND t.pagamento <= ${fim}`;
 
     const rows = await sql`
       SELECT
@@ -828,6 +818,8 @@ export async function handleMuseBancoExtrato(req, res) {
     return res.json({
       ok: true,
       banco: bancoRes,
+      inicio: inicio || null,
+      fim: fim || null,
       total: rows.length,
       lancamentos: rows,
     });
