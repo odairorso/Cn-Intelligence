@@ -33,6 +33,7 @@ export interface Transaction {
   centro_custo_id?: number | null;
   conciliado_ofx?: boolean;
   ofx_fitid?: string | null;
+  ordem_extrato?: number | null;
   lote_pagamento_id?: string | null;
   lote_pagamento_descricao?: string | null;
   observacao?: string;

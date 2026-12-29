@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { sql } from '../_db.js';
 import { handleError } from '../_utils.js';
+import { applyExtratoRespostas, confirmExtratoSession } from './extratoImport.js';
 import { fmtBRL } from '../_fmt.js';
 import { generateReportPdfBuffer } from '../_report.js';
 import { resolveEmpresa as _resolveEmpresa, resolveContaContabil as _resolveContaContabil } from '../_resolvers.js';
@@ -686,6 +687,46 @@ const WRITE_TOOL_DECLARATIONS = [
         vencimento: { type: Type.STRING, description: 'Vencimento YYYY-MM-DD (opcional quando não tiver UUID).' },
         empresa: { type: Type.STRING, description: 'Empresa (opcional quando não tiver UUID).' },
         motivo: { type: Type.STRING, description: 'Motivo curto da exclusão para registro na auditoria (ex: duplicidade).' },
+      },
+    },
+  },
+  {
+    name: 'responder_extrato_importacao',
+    description: 'Registra as respostas e correções do Odair sobre dúvidas de uma sessão de importação de extrato OFX/PDF (ex: escolher fornecedor cadastrado, conta contábil, empresa, ou ignorar linha). Nunca cria fornecedor/conta inexistente.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_id: { type: Type.STRING, description: 'UUID da sessão de importação de extrato (se omitido, usa a sessão ativa pendente).' },
+        respostas: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              ordem_extrato: { type: Type.INTEGER, description: 'Número da linha (ordem_extrato) na prévia.' },
+              fitid: { type: Type.STRING, description: 'FITID opcional da linha.' },
+              acao: { type: Type.STRING, description: 'CRIAR, BAIXAR ou IGNORAR.' },
+              fornecedor: { type: Type.STRING, description: 'Nome exato de um fornecedor já cadastrado.' },
+              empresa: { type: Type.STRING, description: 'Empresa já cadastrada (CN, CEI, FACEMS, UNOPAR, Polo de Itaquiraí, ELAINE).' },
+              conta_contabil: { type: Type.STRING, description: 'Código ou nome da conta contábil já cadastrada.' },
+              descricao: { type: Type.STRING, description: 'Descrição opcional.' },
+              transaction_id: { type: Type.STRING, description: 'UUID do título em aberto quando acao=BAIXAR.' },
+              salvar_apelido: { type: Type.BOOLEAN, description: 'Se true (padrão), guarda o apelido para próximas importações.' },
+            },
+          },
+          description: 'Lista de respostas/correções do Odair.',
+        },
+      },
+      required: ['respostas'],
+    },
+  },
+  {
+    name: 'confirmar_extrato_importacao',
+    description: 'Grava atomicamente (tudo ou nada) os lançamentos aprovados de uma sessão de importação de extrato OFX/PDF após aprovação explícita do Odair ("aprovar" / "pode gravar").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_id: { type: Type.STRING, description: 'UUID da sessão de importação (se omitido, usa a sessão ativa pendente).' },
+        ignorar_duvidas_restantes: { type: Type.BOOLEAN, description: 'Se true, grava apenas os itens já resolvidos e ignora dúvidas pendentes.' },
       },
     },
   },
@@ -1726,6 +1767,45 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
     await clearPendingAction(chatId);
     invalidateSnapshotCache(uid);
     return { ok: true, qtd_excluidos: deleted.length, excluidos: deleted };
+  }
+
+  if (name === 'responder_extrato_importacao') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode responder importação de extrato.' };
+    const sessionId = String(args.session_id || pendingAction?.session_id || '').trim();
+    if (!sessionId) return { ok: false, error: 'Nenhuma sessão de extrato ativa encontrada. Envie o arquivo OFX ou PDF primeiro.' };
+    const out = await applyExtratoRespostas({
+      uid,
+      sessionId,
+      respostas: Array.isArray(args.respostas) ? args.respostas : [],
+      canal: 'telegram',
+    });
+    return out;
+  }
+
+  if (name === 'confirmar_extrato_importacao') {
+    if (!canWrite) return { ok: false, error: 'Perfil Consulta não pode confirmar importação de extrato.' };
+    const sessionId = String(args.session_id || pendingAction?.session_id || '').trim();
+    if (!sessionId) return { ok: false, error: 'Nenhuma sessão de extrato ativa encontrada para confirmar.' };
+    const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const aprovou = /\b(aprovar|aprovado|aprovo|sim|pode gravar|pode importar|confirma|confirmado|confirmo|grava)\b/.test(normMsg);
+    if (!aprovou) {
+      return {
+        ok: false,
+        blocked_by_guard: true,
+        error: 'BLOQUEADO: NADA FOI GRAVADO. Peça ao Odair para responder "aprovar" antes de confirmar a importação do extrato.',
+      };
+    }
+    const out = await confirmExtratoSession({
+      uid,
+      sessionId,
+      verifiedByChannel: 'telegram-webhook',
+      ignorarDuvidasRestantes: Boolean(args.ignorar_duvidas_restantes),
+    });
+    if (out.ok) {
+      await clearPendingAction(chatId);
+      invalidateSnapshotCache(uid);
+    }
+    return out;
   }
 
   return { ok: false, error: `Ferramenta desconhecida: ${name}` };

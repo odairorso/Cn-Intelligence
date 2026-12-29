@@ -346,21 +346,26 @@ const BancosTab = React.memo(({ banks, transactions, setShowNewBankModal, setEdi
 
             const timeA = getRecordTime(a);
             const timeB = getRecordTime(b);
+            const ordA = typeof a.ordem_extrato === 'number' && Number.isFinite(a.ordem_extrato) ? a.ordem_extrato : null;
+            const ordB = typeof b.ordem_extrato === 'number' && Number.isFinite(b.ordem_extrato) ? b.ordem_extrato : null;
 
-            if (extractSortOrder === 'DATA_ASC') {
-              // 1º Critério: Data de movimentação em ordem cronológica (Dia 05/08 primeiro, dia 06/08 no rodapé!)
-              if (dateA !== dateB) return dateA.localeCompare(dateB);
-              // 2º Critério (dentro do mesmo dia): Hora exata de gravação
+            const compareSameDay = () => {
+              // Prioriza ordem_extrato (vinda do OFX) para manter sequência idêntica ao banco (PRD Seção 8)
+              if (ordA !== null && ordB !== null && ordA !== ordB) return ordA - ordB;
+              if (ordA !== null && ordB === null) return -1;
+              if (ordA === null && ordB !== null) return 1;
               if (timeA !== timeB && timeA > 0 && timeB > 0) return timeA - timeB;
               return a.id.localeCompare(b.id);
+            };
+
+            if (extractSortOrder === 'DATA_ASC') {
+              if (dateA !== dateB) return dateA.localeCompare(dateB);
+              return compareSameDay();
             }
 
             if (extractSortOrder === 'DATA_DESC') {
-              // 1º Critério: Data de movimentação (dia mais recente no topo)
               if (dateA !== dateB) return dateB.localeCompare(dateA);
-              // 2º Critério (dentro do mesmo dia): Hora exata de gravação
-              if (timeA !== timeB && timeA > 0 && timeB > 0) return timeA - timeB;
-              return a.id.localeCompare(b.id);
+              return compareSameDay();
             }
 
             if (extractSortOrder === 'LANCAMENTO_DESC') {

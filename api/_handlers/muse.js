@@ -224,15 +224,42 @@ export async function handleMuseCriarLancamento(req, res) {
       });
     }
 
-    // 2. Conta contábil: resolve no servidor (código ou nome).
-    let contaContabilId = null;
-    if (d.contaContabil) {
-      const cc = await resolveContaContabil(d.contaContabil);
-      if (!cc) {
-        return res.status(400).json({ error: 'Conta contábil não encontrada (informe o código ou o nome exato).', conta_informada: d.contaContabil });
+    // 1b. Fornecedor: OBRIGATÓRIO existir em suppliers (ou apelido confirmado) — PRD Seção 2.1 e 11
+    let fornecedorFinal = d.fornecedor;
+    const fornMatch = await sql`
+      SELECT nome FROM suppliers
+      WHERE lower(immutable_unaccent(nome)) = lower(immutable_unaccent(${d.fornecedor}))
+      LIMIT 1
+    `;
+    if (fornMatch.length > 0) {
+      fornecedorFinal = fornMatch[0].nome;
+    } else {
+      const apelidoMatch = await sql`
+        SELECT fornecedor_canonico FROM fornecedor_apelidos
+        WHERE uid = ${uid} AND lower(immutable_unaccent(apelido_original)) = lower(immutable_unaccent(${d.fornecedor}))
+        LIMIT 1
+      `.catch?.(() => []) || [];
+      if (apelidoMatch.length > 0) {
+        fornecedorFinal = apelidoMatch[0].fornecedor_canonico;
+      } else {
+        return res.status(400).json({
+          error: 'Fornecedor não cadastrado em Fornecedores. Nunca crie lançamentos com fornecedor inexistente ou abreviado — escolha um fornecedor cadastrado ou peça autorização ao Odair.',
+          fornecedor_informado: d.fornecedor,
+        });
       }
-      contaContabilId = cc.id;
     }
+
+    // 2. Conta contábil: OBRIGATÓRIA e deve existir em contas_contabeis (PRD Seção 11)
+    if (!d.contaContabil) {
+      return res.status(400).json({
+        error: 'Conta contábil é obrigatória (nunca gravar lançamento sem conta contábil). Consulte muse-contas-contabeis ou pergunte ao Odair.',
+      });
+    }
+    const cc = await resolveContaContabil(d.contaContabil);
+    if (!cc) {
+      return res.status(400).json({ error: 'Conta contábil não encontrada (informe o código ou o nome exato).', conta_informada: d.contaContabil });
+    }
+    const contaContabilId = cc.id;
 
     // 3. Duplicidade: fornecedor + valor + vencimento + (descrição ou nº do boleto).
     //    Inclui a descrição/nº do boleto para endereços diferentes não se bloquearem.
@@ -262,7 +289,7 @@ export async function handleMuseCriarLancamento(req, res) {
     // 4. Grava (marcando que foi o Muse) e registra auditoria.
     const rows = await sql`
       INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, conta_contabil_id, numero_boleto, banco, created_by)
-      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ROUND(${d.valor}::numeric, 2), 'PENDENTE', 'DESPESA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse')
+      VALUES (${uid}, ${fornecedorFinal}, ${d.descricao}, ${empresa}, ${d.vencimento}, ROUND(${d.valor}::numeric, 2), 'PENDENTE', 'DESPESA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse')
       RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, tipo, conta_contabil_id, numero_boleto, banco, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
     `;
     const criado = rows[0];
@@ -700,13 +727,40 @@ export async function handleMuseCriarReceita(req, res) {
       return res.status(400).json({ error: 'Empresa não reconhecida.', empresa_informada: d.empresa, empresas_existentes: lista });
     }
 
-    // Conta contábil
-    let contaContabilId = null;
-    if (d.contaContabil) {
-      const cc = await resolveContaContabil(d.contaContabil);
-      if (!cc) return res.status(400).json({ error: 'Conta contábil não encontrada.', conta_informada: d.contaContabil });
-      contaContabilId = cc.id;
+    // Fornecedor: OBRIGATÓRIO existir em suppliers (ou apelido confirmado) — PRD Seção 2.1 e 11
+    let fornecedorFinal = d.fornecedor;
+    const fornMatch = await sql`
+      SELECT nome FROM suppliers
+      WHERE lower(immutable_unaccent(nome)) = lower(immutable_unaccent(${d.fornecedor}))
+      LIMIT 1
+    `;
+    if (fornMatch.length > 0) {
+      fornecedorFinal = fornMatch[0].nome;
+    } else {
+      const apelidoMatch = await sql`
+        SELECT fornecedor_canonico FROM fornecedor_apelidos
+        WHERE uid = ${uid} AND lower(immutable_unaccent(apelido_original)) = lower(immutable_unaccent(${d.fornecedor}))
+        LIMIT 1
+      `.catch?.(() => []) || [];
+      if (apelidoMatch.length > 0) {
+        fornecedorFinal = apelidoMatch[0].fornecedor_canonico;
+      } else {
+        return res.status(400).json({
+          error: 'Fornecedor/pagador não cadastrado em Fornecedores. Escolha um cadastrado ou peça autorização ao Odair antes de cadastrar.',
+          fornecedor_informado: d.fornecedor,
+        });
+      }
     }
+
+    // Conta contábil: OBRIGATÓRIA (PRD Seção 11)
+    if (!d.contaContabil) {
+      return res.status(400).json({
+        error: 'Conta contábil é obrigatória para receitas (nunca gravar sem conta contábil).',
+      });
+    }
+    const cc = await resolveContaContabil(d.contaContabil);
+    if (!cc) return res.status(400).json({ error: 'Conta contábil não encontrada.', conta_informada: d.contaContabil });
+    const contaContabilId = cc.id;
 
     // Duplicidade por fornecedor + valor + vencimento + descricao
     const identidadeCond = d.numeroBoleto
@@ -753,7 +807,7 @@ export async function handleMuseCriarReceita(req, res) {
 
     const rows = await sql`
       INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, tipo, conta_contabil_id, numero_boleto, banco, created_by, paid_at)
-      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ${pagamento || null}, ROUND(${d.valor}::numeric, 2), ${d.status}, 'RECEITA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse', ${paidAt})
+      VALUES (${uid}, ${fornecedorFinal}, ${d.descricao}, ${empresa}, ${d.vencimento}, ${pagamento || null}, ROUND(${d.valor}::numeric, 2), ${d.status}, 'RECEITA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse', ${paidAt})
       RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, conta_contabil_id, numero_boleto, banco, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
     `;
 
@@ -815,6 +869,10 @@ export async function handleMuseBancoExtrato(req, res) {
         t.valor::numeric AS valor,
         t.juros::numeric AS juros,
         t.banco,
+        t.ofx_fitid,
+        t.ordem_extrato,
+        t.conta_contabil_id,
+        t.centro_custo_id,
         t.lote_pagamento_id,
         t.lote_pagamento_descricao
       FROM transactions t
@@ -825,6 +883,7 @@ export async function handleMuseBancoExtrato(req, res) {
         ${dataFilter}
       ORDER BY
         COALESCE(t.pagamento, t.vencimento) ASC,
+        COALESCE(t.ordem_extrato, 999999) ASC,
         COALESCE(t.paid_at, t.created_at) ASC,
         t.id ASC
     `;
@@ -856,6 +915,10 @@ export async function handleMuseBancoExtrato(req, res) {
           tipo: tx.tipo,
           valor: Number(tx.valor) + Number(tx.juros || 0),
           banco: tx.banco,
+          ofx_fitid: tx.ofx_fitid || null,
+          ordem_extrato: tx.ordem_extrato ?? null,
+          conta_contabil_id: tx.conta_contabil_id ?? null,
+          centro_custo_id: tx.centro_custo_id ?? null,
         });
         continue;
       }

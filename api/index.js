@@ -82,9 +82,19 @@ export default async function handler(req, res) {
   const { route, id } = req.query;
 
   // ── API do Muse (token próprio MUSE_API_TOKEN) ─────────────────────────────
-  const museWriteRoutes = new Set(['muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento']);
+  const museWriteRoutes = new Set([
+    'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento',
+    'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento',
+    'importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar',
+  ]);
   const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato']);
-  if (museReadRoutes.has(route) || museWriteRoutes.has(route)) {
+  const extratoHybridRoutes = new Set(['importar-extrato-previa', 'importar-extrato-responder', 'importar-extrato-confirmar']);
+  const hasMuseHeader = Boolean(req.headers['x-muse-token']) || (
+    String(req.headers.authorization || '').startsWith('Bearer ') &&
+    process.env.MUSE_API_TOKEN &&
+    safeEqual(String(req.headers.authorization || '').slice(7).trim(), process.env.MUSE_API_TOKEN)
+  );
+  if ((museReadRoutes.has(route) || museWriteRoutes.has(route)) && (!extratoHybridRoutes.has(route) || hasMuseHeader)) {
     const museToken = process.env.MUSE_API_TOKEN;
     if (!museToken) {
       return res.status(503).json({ error: 'Muse API desabilitada (MUSE_API_TOKEN não configurado).' });
@@ -107,6 +117,7 @@ export default async function handler(req, res) {
     // Contexto do tenant canônico; nunca confia em uid vindo do request.
     req.authUid = process.env.APP_UID || 'odair';
     req.authRole = museWriteRoutes.has(route) ? 'admin' : 'consulta';
+    req.isMuseAuth = true;
   }
 
   // ── Rate Limit para rotas de autenticação (anti-brute-force) ──
@@ -350,7 +361,7 @@ export default async function handler(req, res) {
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
   const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento']);
-  if (!publicRoutes.has(route)) {
+  if (!publicRoutes.has(route) && !req.isMuseAuth) {
     let authorized = false;
     authMiddleware(req, res, () => {
       authorized = true;
@@ -440,6 +451,9 @@ export default async function handler(req, res) {
         case 'muse-banco-extrato': { const m = await import('./_handlers/muse.js'); return m.handleMuseBancoExtrato(req, res); }
         case 'muse-criar-receita': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarReceita(req, res); }
         case 'muse-excluir-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseExcluirLancamento(req, res); }
+        case 'importar-extrato-previa': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoPrevia(req, res); }
+        case 'importar-extrato-responder': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoResponder(req, res); }
+        case 'importar-extrato-confirmar': { const m = await import('./_handlers/extratoImport.js'); return m.handleImportarExtratoConfirmar(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
         case 'telegram-daily-summary': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramDailySummary(req, res); }
         case 'extract-boleto': { const m = await import('./_handlers/boleto.js'); return m.handleExtractBoleto(req, res); }

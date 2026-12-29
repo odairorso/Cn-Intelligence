@@ -1,6 +1,9 @@
 import { sql } from '../_db.js';
 import { safeEqual, handleError } from '../_utils.js';
-import { askCnFinancialAgent, clearPendingAction } from './aiAssistant.js';
+import { askCnFinancialAgent, clearPendingAction, savePendingAction } from './aiAssistant.js';
+import { isOfxContent } from '../_lib/extratoOfx.js';
+import { extractRawPdfText, isExtratoPdfText } from '../_lib/extratoPdf.js';
+import { runExtratoPrevia } from './extratoImport.js';
 
 const fmtBRL = (n) =>
   Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -375,19 +378,90 @@ export async function handleTelegramWebhook(req, res) {
       };
       userLogLabel = text ? `[Foto de boleto] ${text}` : '[Foto de boleto enviada]';
     } else if (msg.document?.file_id) {
-      const mime = String(msg.document.mime_type || '');
-      const isSupportedDoc = mime === 'application/pdf' || mime.startsWith('image/');
-      if (!isSupportedDoc) {
-        await sendTelegramMessage(botToken, chatId, 'No momento consigo ler **PDFs**, **fotos** e **áudios**. Encaminhe o boleto em PDF ou imagem!');
-        return res.status(200).json({ ok: true });
-      }
+      const mime = String(msg.document.mime_type || '').toLowerCase();
+      const fileName = msg.document.file_name || 'documento';
+      const isPdfOrImage = mime === 'application/pdf' || mime.startsWith('image/') || fileName.toLowerCase().endsWith('.pdf');
+      const maybeOfx = !isPdfOrImage;
+
       await sendChatAction(botToken, chatId, 'typing');
       const dataBase64 = await downloadTelegramFile(botToken, msg.document.file_id);
+      const rawBuf = Buffer.from(dataBase64, 'base64');
+      const detectedOfx = isOfxContent(rawBuf);
+      let detectedPdfExtrato = false;
+      if (!detectedOfx && (mime === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf'))) {
+        try {
+          const pdfTxt = await extractRawPdfText(rawBuf);
+          detectedPdfExtrato = isExtratoPdfText(pdfTxt);
+        } catch { /* segue como boleto/documento */ }
+      }
+
+      if (detectedOfx || detectedPdfExtrato) {
+        const prev = await runExtratoPrevia({
+          uid,
+          canal: 'telegram',
+          arquivoNome: fileName,
+          contentBase64: dataBase64,
+          sendTelegramCode: false,
+        });
+        if (!prev.ok) {
+          const errMsg = `⚠️ Não consegui preparar a prévia do extrato **${fileName}**:\n${prev.error}`;
+          await saveMessagePair(chatId, `[Extrato: ${fileName}] ${text || ''}`.trim(), errMsg);
+          await sendTelegramMessage(botToken, chatId, errMsg);
+          return res.status(200).json({ ok: true });
+        }
+
+        await savePendingAction(chatId, {
+          action: 'extrato',
+          session_id: prev.session_id,
+          banco: prev.banco,
+        });
+
+        const c = prev.contadores;
+        const lines = [
+          `📥 **Extrato recebido (${prev.formato}) — ${prev.banco}**`,
+          `• Período: ${prev.periodo?.inicio || '?'} a ${prev.periodo?.fim || '?'} | Sessão: \`${String(prev.session_id).slice(0, 8)}\``,
+          `• Linhas no arquivo: ${prev.resumo_ofx.totalLinhasOfx} (${prev.resumo_ofx.totalRendeFacilIgnorados} BB Rende Fácil ignorados)`,
+          `• Já no sistema: **${c.JA_PAGO}** | Baixas propostas: **${c.PROPOR_BAIXA}** | Novos propostos: **${c.PROPOR_NOVO}** | Transferências: **${c.TRANSFERENCIA}** | Dúvidas: **${c.DUVIDA}**`,
+        ];
+
+        if (prev.avisos_futuros?.length > 0) {
+          lines.push(`• ⏳ Lançamentos futuros (não lançados): ${prev.avisos_futuros.map((f) => `${f.historico} ${fmtBRL(Math.abs(f.valor))}`).join(', ')}`);
+        }
+        if (prev.transferencias?.length > 0) {
+          lines.push('', '**🔁 Transferências entre contas:**');
+          for (const tr of prev.transferencias.slice(0, 6)) {
+            const flag = tr.transferencia?.aguardandoExtratoDestino ? ' *(aguardando extrato do destino)*' : '';
+            lines.push(`• #${tr.ordemExtrato} ${tr.data} | ${tr.transferencia.contaOrigem} → ${tr.transferencia.contaDestino} | ${fmtBRL(tr.valorAbs)}${flag}`);
+          }
+        }
+        if (prev.duvidas?.length > 0) {
+          lines.push('', `**❓ Primeiras dúvidas (${Math.min(5, prev.duvidas.length)} de ${prev.duvidas.length}):**`);
+          for (const d of prev.duvidas.slice(0, 5)) {
+            lines.push(`• #${d.ordemExtrato} ${d.data} | ${d.direcao === 'CREDITO' ? '+' : '-'}${fmtBRL(d.valorAbs)} | ${d.textoBanco.slice(0, 60)} _(${d.motivoDuvida})_`);
+          }
+          lines.push('', 'Me responda como classificar as dúvidas (ou diga quais ignorar). Nada foi gravado ainda.');
+        } else if (c.PROPOR_BAIXA + c.PROPOR_NOVO + c.TRANSFERENCIA > 0) {
+          lines.push('', 'Nenhuma dúvida! Responda **"aprovar"** para gravar tudo agora (ou me peça a lista detalhada antes).');
+        } else {
+          lines.push('', '✅ Tudo deste extrato já está lançado e conciliado na aba Bancos!');
+        }
+
+        const msgOut = lines.join('\n');
+        await saveMessagePair(chatId, `[Extrato ${prev.formato}: ${fileName}] ${text || ''}`.trim(), msgOut);
+        await sendTelegramMessage(botToken, chatId, msgOut);
+        return res.status(200).json({ ok: true });
+      }
+
+      if (maybeOfx) {
+        await sendTelegramMessage(botToken, chatId, 'No momento consigo ler **extratos OFX**, **PDFs**, **fotos** e **áudios**. Encaminhe o extrato (OFX/PDF) ou o boleto em PDF/imagem!');
+        return res.status(200).json({ ok: true });
+      }
+
       media = {
         kind: 'boleto',
-        mimeType: mime,
+        mimeType: mime || 'application/pdf',
         dataBase64,
-        fileName: msg.document.file_name || 'documento.pdf',
+        fileName,
       };
       userLogLabel = text ? `[PDF/Doc: ${media.fileName}] ${text}` : `[PDF/Doc enviado: ${media.fileName}]`;
     }
