@@ -287,8 +287,8 @@ function gerarCodigoConfirmacao() {
   return crypto.randomBytes(8).toString('hex');
 }
 
-// Resolve nome do banco no servidor (igual ao bot do Telegram)
-async function resolveBankNameMuse(rawBank) {
+// Resolve nomes dos bancos no servidor (igual ao bot do Telegram)
+async function resolveBankNameMuse(rawBank, uid) {
   const clean = String(rawBank || '').trim();
   if (!clean) return null;
   const rows = await sql`SELECT nome FROM banks WHERE uid = ${uid} AND ativo = true ORDER BY nome ASC`;
@@ -570,8 +570,8 @@ export async function handleMuseTransferenciaBancos(req, res) {
 
   try {
     // Resolve nomes dos bancos no servidor (igual ao bot do Telegram)
-    const bancoOrigemRes = await resolveBankNameMuse(d.bancoOrigem);
-    const bancoDestinoRes = await resolveBankNameMuse(d.bancoDestino);
+    const bancoOrigemRes = await resolveBankNameMuse(d.bancoOrigem, uid);
+    const bancoDestinoRes = await resolveBankNameMuse(d.bancoDestino, uid);
     if (!bancoOrigemRes) return res.status(400).json({ error: 'Banco de origem não encontrado.', banco_origem: d.bancoOrigem });
     if (!bancoDestinoRes) return res.status(400).json({ error: 'Banco de destino não encontrado.', banco_destino: d.bancoDestino });
 
