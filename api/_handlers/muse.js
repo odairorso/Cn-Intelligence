@@ -609,15 +609,22 @@ export async function handleMuseTransferenciaBancos(req, res) {
       banco: bancoDestinoRes, pagamento: d.dataTransferencia, conta_contabil_id: null, numero_boleto: null, created_by: 'muse'
     };
 
-    // Executa em transação
-    const [saida, entrada] = await Promise.all([
-      sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
-          VALUES (${dadosOrigem.uid}, ${dadosOrigem.fornecedor}, ${dadosOrigem.descricao}, ${dadosOrigem.empresa}, ${dadosOrigem.vencimento}, ROUND(${dadosOrigem.valor}::numeric, 2), ${dadosOrigem.status}, ${dadosOrigem.tipo}, ${dadosOrigem.banco}, ${dadosOrigem.pagamento}, ${dadosOrigem.conta_contabil_id}, ${dadosOrigem.numero_boleto}, ${dadosOrigem.created_by}, NOW())
-          RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`,
-      sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
-          VALUES (${dadosDestino.uid}, ${dadosDestino.fornecedor}, ${dadosDestino.descricao}, ${dadosDestino.empresa}, ${dadosDestino.vencimento}, ROUND(${dadosDestino.valor}::numeric, 2), ${dadosDestino.status}, ${dadosDestino.tipo}, ${dadosDestino.banco}, ${dadosDestino.pagamento}, ${dadosDestino.conta_contabil_id}, ${dadosDestino.numero_boleto}, ${dadosDestino.created_by}, NOW())
-          RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`
-    ]);
+    let saida, entrada;
+    try {
+      const [r1, r2] = await Promise.all([
+        sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
+            VALUES (${dadosOrigem.uid}, ${dadosOrigem.fornecedor}, ${dadosOrigem.descricao}, ${dadosOrigem.empresa}, ${dadosOrigem.vencimento}, ROUND(${dadosOrigem.valor}::numeric, 2), ${dadosOrigem.status}, ${dadosOrigem.tipo}, ${dadosOrigem.banco}, ${dadosOrigem.pagamento}, ${dadosOrigem.conta_contabil_id}, ${dadosOrigem.numero_boleto}, ${dadosOrigem.created_by}, NOW())
+            RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`,
+        sql`INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, conta_contabil_id, numero_boleto, created_by, paid_at)
+            VALUES (${dadosDestino.uid}, ${dadosDestino.fornecedor}, ${dadosDestino.descricao}, ${dadosDestino.empresa}, ${dadosDestino.vencimento}, ROUND(${dadosDestino.valor}::numeric, 2), ${dadosDestino.status}, ${dadosDestino.tipo}, ${dadosDestino.banco}, ${dadosDestino.pagamento}, ${dadosDestino.conta_contabil_id}, ${dadosDestino.numero_boleto}, ${dadosDestino.created_by}, NOW())
+            RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento`
+      ]);
+      saida = r1[0];
+      entrada = r2[0];
+    } catch (insertErr) {
+      console.error('[muse-transferencia-bancos] erro nos INSERTs:', insertErr?.message || insertErr);
+      return res.status(500).json({ error: 'Erro ao gravar transferência.', detalhe: insertErr?.message || String(insertErr) });
+    }
 
     try {
       await sql`
