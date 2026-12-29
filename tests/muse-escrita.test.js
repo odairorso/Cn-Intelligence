@@ -7,6 +7,7 @@ import {
   parseCriarReceitaInput,
   parseExcluirLancamentoInput,
   parseCriarFornecedorInput,
+  parseBaixaLoteInput,
 } from '../api/_handlers/muse.js';
 
 test('parseBaixaInput valida entrada de baixa', () => {
@@ -149,4 +150,51 @@ test('parseCriarReceitaInput valida entrada de criação de receita', () => {
     assert.equal(parseCriarFornecedorInput({ nome: 'Teste Ltda', cnpj: '12345' }).ok, false);
     // Inválido: confirmacao=true sem codigo_confirmacao
     assert.equal(parseCriarFornecedorInput({ nome: 'Teste Ltda', confirmacao: true }).ok, false);
+  });
+
+  test('parseBaixaLoteInput valida entrada de baixa em lote', () => {
+    const id1 = '11111111-1111-4111-8111-111111111111';
+    const id2 = '22222222-2222-4222-8222-222222222222';
+
+    const r1 = parseBaixaLoteInput({
+      ids: [id1, id2, id1],
+      banco: 'BB Cei',
+      data_pagamento: '2026-12-18',
+      descricao_lote: '1/3 FERIAS POLO ITAQUIRAI',
+      valor_esperado_lote: 1322.34,
+    });
+    assert.equal(r1.ok, true);
+    assert.deepEqual(r1.data.ids, [id1, id2]);
+    assert.equal(r1.data.banco, 'BB Cei');
+    assert.equal(r1.data.dataPagamento, '2026-12-18');
+    assert.equal(r1.data.descricaoLote, '1/3 FERIAS POLO ITAQUIRAI');
+    assert.equal(r1.data.valorEsperadoLote, 1322.34);
+    assert.equal(r1.data.agruparNoExtrato, true);
+    assert.equal(r1.data.incluirJaPagos, false);
+    assert.equal(r1.data.confirmacao, false);
+
+    // Etapa 2 com confirmação e incluir_ja_pagos
+    const r2 = parseBaixaLoteInput({
+      ids: [id1, id2],
+      banco: 'BB Cei',
+      data_pagamento: '2026-12-18',
+      incluir_ja_pagos: true,
+      confirmacao: true,
+      codigo_confirmacao: 'abc123',
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.data.incluirJaPagos, true);
+    assert.equal(r2.data.confirmacao, true);
+    assert.equal(r2.data.codigoConfirmacao, 'abc123');
+
+    // Inválido: menos de 2 UUIDs válidos
+    assert.equal(parseBaixaLoteInput({ ids: [id1], banco: 'BB Cei', data_pagamento: '2026-12-18' }).ok, false);
+    assert.equal(parseBaixaLoteInput({ ids: ['nao-uuid', 'outro'], banco: 'BB Cei', data_pagamento: '2026-12-18' }).ok, false);
+    // Inválido: sem banco ou data inválida
+    assert.equal(parseBaixaLoteInput({ ids: [id1, id2], data_pagamento: '2026-12-18' }).ok, false);
+    assert.equal(parseBaixaLoteInput({ ids: [id1, id2], banco: 'BB Cei', data_pagamento: '18/12/2026' }).ok, false);
+    // Inválido: valor_esperado_lote negativo
+    assert.equal(parseBaixaLoteInput({ ids: [id1, id2], banco: 'BB Cei', data_pagamento: '2026-12-18', valor_esperado_lote: -10 }).ok, false);
+    // Inválido: confirmacao=true sem codigo_confirmacao
+    assert.equal(parseBaixaLoteInput({ ids: [id1, id2], banco: 'BB Cei', data_pagamento: '2026-12-18', confirmacao: true }).ok, false);
   });

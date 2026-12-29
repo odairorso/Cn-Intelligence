@@ -1152,3 +1152,246 @@ export async function handleMuseCriarFornecedor(req, res) {
     return res.status(500).json({ error: 'Erro ao cadastrar fornecedor.' });
   }
 }
+
+// ─── POST /api?route=muse-baixar-lote ───────────────────────────────────────
+// Corpo JSON: { ids: string[], banco, data_pagamento, descricao_lote?, valor_esperado_lote?,
+//               agrupar_no_extrato?, incluir_ja_pagos?, confirmacao?, codigo_confirmacao? }
+// Dá baixa em vários lançamentos de uma vez, agrupando-os em 1 única linha no extrato do banco
+// (via lote_pagamento_id), com confirmação obrigatória em 2 etapas e auditoria.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseBaixaLoteInput(body = {}) {
+  const rawIds = Array.isArray(body.ids) ? body.ids : [];
+  const ids = [...new Set(rawIds.map((x) => String(x || '').trim()).filter((x) => UUID_RE.test(x)))];
+  const banco = String(body.banco || '').trim() || null;
+  const dataPagamento = String(body.data_pagamento || '').trim() || null;
+  const descricaoLote = body.descricao_lote ? String(body.descricao_lote).trim().slice(0, 160) : null;
+  const valorEsperadoRaw = body.valor_esperado_lote;
+  const hasValorEsperado = valorEsperadoRaw !== undefined && valorEsperadoRaw !== null && valorEsperadoRaw !== '';
+  const valorEsperadoLote = hasValorEsperado ? Math.round(Number(valorEsperadoRaw) * 100) / 100 : null;
+  const agruparNoExtrato = body.agrupar_no_extrato !== false && body.agrupar_no_extrato !== 'false' && body.agrupar_no_extrato !== '0';
+  const incluirJaPagos = body.incluir_ja_pagos === true || body.incluir_ja_pagos === 'true' || body.incluir_ja_pagos === '1';
+  const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
+  const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
+
+  const errors = [];
+  if (ids.length < 2) errors.push('ids deve conter pelo menos 2 UUIDs válidos');
+  if (ids.length > 50) errors.push('ids permite no máximo 50 lançamentos por lote');
+  if (!banco) errors.push('banco é obrigatório');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPagamento || '')) errors.push('data_pagamento deve estar no formato YYYY-MM-DD');
+  if (hasValorEsperado && (!Number.isFinite(valorEsperadoLote) || valorEsperadoLote <= 0)) {
+    errors.push('valor_esperado_lote deve ser um número positivo');
+  }
+  if (confirmacao && !codigoConfirmacao) {
+    errors.push('codigo_confirmacao é obrigatório quando confirmacao=true');
+  }
+  if (errors.length > 0) return { ok: false, error: errors.join('; ') };
+
+  return {
+    ok: true,
+    data: {
+      ids,
+      banco,
+      dataPagamento,
+      descricaoLote,
+      valorEsperadoLote,
+      agruparNoExtrato,
+      incluirJaPagos,
+      confirmacao,
+      codigoConfirmacao,
+    },
+  };
+}
+
+export async function handleMuseBaixaLote(req, res) {
+  const uid = req.authUid;
+  if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
+
+  const parsed = parseBaixaLoteInput(req.body || {});
+  if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+  const d = parsed.data;
+
+  try {
+    // 1. Resolve banco ativo
+    const bancoResolvido = await resolveBankNameMuse(d.banco, uid);
+    if (!bancoResolvido) {
+      const bancosAtivos = await sql`SELECT nome FROM banks WHERE uid = ${uid} AND ativo = true ORDER BY nome ASC`;
+      return res.status(400).json({
+        error: 'Banco não encontrado. Use um banco ativo cadastrado.',
+        banco_informado: d.banco,
+        bancos_ativos: bancosAtivos.map((b) => b.nome),
+      });
+    }
+
+    // 2. Carrega todos os lançamentos solicitados
+    const targets = [];
+    const naoEncontrados = [];
+    for (const tid of d.ids) {
+      const rows = await sql`
+        SELECT id, fornecedor, descricao, empresa, tipo, status, banco,
+               valor::numeric AS valor,
+               TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento,
+               TO_CHAR(pagamento, 'YYYY-MM-DD') AS pagamento,
+               lote_pagamento_id
+        FROM transactions
+        WHERE uid = ${uid} AND id = ${tid} AND deleted_at IS NULL AND tipo != 'TRANSFERENCIA'
+        LIMIT 1
+      `;
+      if (rows.length > 0) targets.push(rows[0]);
+      else naoEncontrados.push(tid);
+    }
+
+    if (naoEncontrados.length > 0) {
+      return res.status(404).json({
+        error: 'Um ou mais lançamentos não foram encontrados (ou já foram excluídos).',
+        ids_nao_encontrados: naoEncontrados,
+      });
+    }
+
+    // 3. Evita baixar duplicado caso algum já esteja PAGO (a menos que incluir_ja_pagos=true para agrupar no extrato)
+    const jaPagos = targets.filter((t) => t.status === 'PAGO' || t.pagamento);
+    if (jaPagos.length > 0 && !d.incluirJaPagos) {
+      return res.status(409).json({
+        error: 'Um ou mais lançamentos já estão marcados como PAGO. Para apenas agrupá-los em 1 linha no extrato sem duplicar, reenvie com incluir_ja_pagos=true.',
+        ja_pagos: jaPagos.map((t) => ({
+          id: t.id,
+          fornecedor: t.fornecedor,
+          valor: Number(t.valor),
+          status: t.status,
+          banco: t.banco,
+          pagamento: t.pagamento,
+          lote_pagamento_id: t.lote_pagamento_id,
+        })),
+      });
+    }
+
+    // 4. Não mistura RECEITA e DESPESA no mesmo lote
+    const tipos = [...new Set(targets.map((t) => t.tipo))];
+    if (tipos.length > 1) {
+      return res.status(400).json({
+        error: 'Não é permitido misturar RECEITA e DESPESA no mesmo lote de pagamento.',
+        tipos_encontrados: tipos,
+      });
+    }
+
+    // 5. Confere soma exata contra valor_esperado_lote (se informado)
+    const totalLote = Math.round(targets.reduce((acc, t) => acc + Number(t.valor || 0), 0) * 100) / 100;
+    if (d.valorEsperadoLote !== null && Math.abs(totalLote - d.valorEsperadoLote) > 0.01) {
+      const diff = Math.round((d.valorEsperadoLote - totalLote) * 100) / 100;
+      return res.status(400).json({
+        ok: false,
+        valor_nao_bate: true,
+        error: `Soma dos ${targets.length} lançamentos (R$ ${totalLote.toFixed(2)}) não bate com valor_esperado_lote (R$ ${d.valorEsperadoLote.toFixed(2)}). Diferença: R$ ${diff.toFixed(2)}.`,
+        soma_real: totalLote,
+        valor_esperado: d.valorEsperadoLote,
+        diferenca: diff,
+        alvos: targets.map((t) => ({ id: t.id, fornecedor: t.fornecedor, valor: Number(t.valor), vencimento: t.vencimento, status: t.status })),
+      });
+    }
+
+    const descLote = d.descricaoLote || `Pagamento em lote (${targets.length} itens)`;
+
+    // 6. Confirmação em 2 etapas (etapa 1: gera código pendente)
+    if (!d.confirmacao) {
+      const codigo = gerarCodigoConfirmacao();
+      const resumoAlvo = {
+        ids: targets.map((t) => t.id),
+        qtd: targets.length,
+        total_lote: totalLote,
+        banco: bancoResolvido,
+        data_pagamento: d.dataPagamento,
+        descricao_lote: d.agruparNoExtrato ? descLote : null,
+        agrupar_no_extrato: d.agruparNoExtrato,
+        incluir_ja_pagos: d.incluirJaPagos,
+        itens: targets.map((t) => ({
+          id: t.id,
+          fornecedor: t.fornecedor,
+          descricao: t.descricao,
+          empresa: t.empresa,
+          valor: Number(t.valor),
+          vencimento: t.vencimento,
+          status: t.status,
+        })),
+      };
+      await salvarAcaoPendente(
+        codigo,
+        'muse-baixar-lote',
+        resumoAlvo,
+        targets.map((t) => ({ id: t.id, status: t.status, banco: t.banco, pagamento: t.pagamento, lote_pagamento_id: t.lote_pagamento_id }))
+      );
+      return res.status(200).json({
+        ok: false,
+        bloqueado_por_guarda: true,
+        mensagem: 'Confirme a baixa em lote antes de gravar. Reenvie com confirmacao=true e codigo_confirmacao.',
+        codigo_confirmacao: codigo,
+        alvo: resumoAlvo,
+      });
+    }
+
+    // 7. Etapa 2: exige e consome código de confirmação válido
+    const pendente = await buscarEConsumirAcaoPendente(d.codigoConfirmacao);
+    if (!pendente || pendente.acao !== 'muse-baixar-lote') {
+      return res.status(400).json({ error: 'Código de confirmação inválido ou expirado.' });
+    }
+
+    // 8. Executa baixa agrupada em lote
+    const loteId = d.agruparNoExtrato ? crypto.randomUUID() : null;
+    const baixados = [];
+    for (const t of targets) {
+      const upd = await sql`
+        UPDATE transactions
+        SET status = 'PAGO',
+            pagamento = ${d.dataPagamento},
+            banco = ${bancoResolvido},
+            lote_pagamento_id = ${loteId},
+            lote_pagamento_descricao = ${d.agruparNoExtrato ? descLote : null},
+            paid_at = COALESCE(paid_at, NOW()),
+            updated_at = NOW(),
+            updated_by = ${uid}
+        WHERE id = ${t.id} AND uid = ${uid} AND deleted_at IS NULL
+        RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, banco,
+                  lote_pagamento_id, lote_pagamento_descricao, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
+      `;
+      if (upd.length > 0) baixados.push(upd[0]);
+    }
+
+    // 9. Registra auditoria
+    try {
+      await sql`
+        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
+        VALUES (
+          ${uid},
+          'MUSE_BAIXA_LOTE',
+          'transactions',
+          ${String(loteId || baixados[0]?.id || 'lote')},
+          ${JSON.stringify(targets)},
+          ${JSON.stringify({
+            lote_pagamento_id: loteId,
+            descricao_lote: d.agruparNoExtrato ? descLote : null,
+            total_lote: totalLote,
+            banco: bancoResolvido,
+            data_pagamento: d.dataPagamento,
+            qtd: baixados.length,
+            ids: baixados.map((b) => b.id),
+          })}
+        )
+      `;
+    } catch (auditErr) {
+      console.warn('[muse-baixar-lote] falha ao registrar auditoria:', auditErr?.message || auditErr);
+    }
+
+    return res.status(200).json({
+      ok: true,
+      lote_pagamento_id: loteId,
+      descricao_lote: d.agruparNoExtrato ? descLote : null,
+      banco: bancoResolvido,
+      data_pagamento: d.dataPagamento,
+      total_lote: totalLote,
+      qtd: baixados.length,
+      baixados,
+    });
+  } catch (e) {
+    console.error('[muse-baixar-lote] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao dar baixa em lote.' });
+  }
+}
