@@ -770,11 +770,12 @@ export async function handleMuseCriarReceita(req, res) {
 }
 
 // ─── GET /api?route=muse-banco-extrato ──────────────────────────────────────
-// Devolve lançamentos pagos de um banco, na MESMA ordem da aba Bancos da tela.
+// Devolve lançamentos pagos de um banco, na MESMA ordem e MESMA visão da aba Bancos da tela.
 // Query params: banco (obrigatório), inicio (opcional, YYYY-MM-DD), fim (opcional, YYYY-MM-DD)
 // Ordenação igual à tela: data de exibição (pagamento||vencimento) ASC,
 // hora de gravação (paid_at||created_at) ASC, id ASC.
-// Retorna: id, pagamento, fornecedor, descricao, empresa, tipo, valor, banco.
+// Agrupa lançamentos por lote_pagamento_id (ex: folha de férias, 13º) em linhas consolidadas,
+// igual à tela. Retorna: id, pagamento, fornecedor, descricao, empresa, tipo, valor, banco.
 export async function handleMuseBancoExtrato(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
@@ -808,7 +809,10 @@ export async function handleMuseBancoExtrato(req, res) {
         t.empresa,
         t.tipo,
         t.valor::numeric AS valor,
-        t.banco
+        t.juros::numeric AS juros,
+        t.banco,
+        t.lote_pagamento_id,
+        t.lote_pagamento_descricao
       FROM transactions t
       WHERE t.uid = ${uid}
         AND t.deleted_at IS NULL
@@ -821,13 +825,67 @@ export async function handleMuseBancoExtrato(req, res) {
         t.id ASC
     `;
 
+    // Agrupa por lote_pagamento_id (igual à tela)
+    const loteGroups = new Map();
+    for (const tx of rows) {
+      const loteId = tx.lote_pagamento_id ? String(tx.lote_pagamento_id).trim() : '';
+      if (!loteId) continue;
+      if (!loteGroups.has(loteId)) loteGroups.set(loteId, []);
+      loteGroups.get(loteId).push(tx);
+    }
+
+    const emittedLotes = new Set();
+    const result = [];
+
+    for (const tx of rows) {
+      const loteId = tx.lote_pagamento_id ? String(tx.lote_pagamento_id).trim() : '';
+      const group = loteId ? loteGroups.get(loteId) : null;
+
+      // Sem lote ou lote com 1 item: linha individual
+      if (!loteId || !group || group.length < 2) {
+        result.push({
+          id: tx.id,
+          pagamento: tx.pagamento,
+          fornecedor: tx.fornecedor,
+          descricao: tx.descricao,
+          empresa: tx.empresa,
+          tipo: tx.tipo,
+          valor: Number(tx.valor) + Number(tx.juros || 0),
+          banco: tx.banco,
+        });
+        continue;
+      }
+
+      // Lote já emitido: pula (já foi consolidado)
+      if (emittedLotes.has(loteId)) continue;
+      emittedLotes.add(loteId);
+
+      // Consolidar lote: soma valores e juros
+      const totalValor = group.reduce((sum, item) => sum + Math.abs(Number(item.valor || 0)) + Number(item.juros || 0), 0);
+      const first = group[0];
+      const descricao = group.find((it) => it.lote_pagamento_descricao)?.lote_pagamento_descricao || `Pagamento em lote (${group.length} itens)`;
+
+      result.push({
+        id: `lote:${loteId}`,
+        pagamento: first.pagamento,
+        fornecedor: descricao,
+        descricao: descricao,
+        empresa: first.empresa,
+        tipo: group.every((it) => it.tipo === 'RECEITA' || (it.tipo === 'TRANSFERENCIA' && Number(it.valor || 0) > 0)) ? 'RECEITA' : 'DESPESA',
+        valor: totalValor,
+        banco: first.banco,
+        lote: true,
+        itens: group.length,
+      });
+    }
+
     return res.json({
       ok: true,
       banco: bancoRes,
       inicio: inicio || null,
       fim: fim || null,
-      total: rows.length,
-      lancamentos: rows,
+      total: result.length,
+      lancamentos: result,
     });
   } catch (e) {
     console.error('[muse-banco-extrato] erro:', e?.message || e);
