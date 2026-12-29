@@ -175,6 +175,7 @@ export function parseCriarLancamentoInput(body = {}) {
   const vencimento = String(body.vencimento || '').trim();
   const contaContabil = body.conta_contabil ?? body.conta_contabil_id;
   const numeroBoleto = String(body.numero_boleto || '').trim();
+  const banco = String(body.banco || '').trim() || null;
 
   const errors = [];
   if (!fornecedor) errors.push('fornecedor é obrigatório');
@@ -195,6 +196,7 @@ export function parseCriarLancamentoInput(body = {}) {
       vencimento,
       contaContabil: (contaContabil !== undefined && contaContabil !== null && contaContabil !== '') ? String(contaContabil).trim() : null,
       numeroBoleto: numeroBoleto || null,
+      banco,
     },
   };
 }
@@ -259,9 +261,9 @@ export async function handleMuseCriarLancamento(req, res) {
 
     // 4. Grava (marcando que foi o Muse) e registra auditoria.
     const rows = await sql`
-      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, conta_contabil_id, numero_boleto, created_by)
-      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ROUND(${d.valor}::numeric, 2), 'PENDENTE', 'DESPESA', ${contaContabilId}, ${d.numeroBoleto}, 'muse')
-      RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, tipo, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
+      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, conta_contabil_id, numero_boleto, banco, created_by)
+      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ROUND(${d.valor}::numeric, 2), 'PENDENTE', 'DESPESA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse')
+      RETURNING id, fornecedor, descricao, empresa, valor::numeric AS valor, status, tipo, conta_contabil_id, numero_boleto, banco, TO_CHAR(vencimento, 'YYYY-MM-DD') AS vencimento
     `;
     const criado = rows[0];
 
@@ -653,7 +655,7 @@ export async function handleMuseTransferenciaBancos(req, res) {
 }
 
 // ─── POST /api?route=muse-criar-receita ─────────────────────────────────────
-// Corpo JSON: { fornecedor, descricao, empresa, valor, vencimento, conta_contabil?, numero_boleto?, data_pagamento?, confirmacao?, codigo_confirmacao? }
+// Corpo JSON: { fornecedor, descricao, empresa, valor, vencimento, conta_contabil?, numero_boleto?, banco?, data_pagamento?, confirmacao?, codigo_confirmacao? }
 export function parseCriarReceitaInput(body = {}) {
   const fornecedor = String(body.fornecedor || '').trim();
   const descricao = String(body.descricao || '').trim();
@@ -662,6 +664,7 @@ export function parseCriarReceitaInput(body = {}) {
   const vencimento = String(body.vencimento || '').trim();
   const contaContabil = body.conta_contabil ?? body.conta_contabil_id;
   const numeroBoleto = String(body.numero_boleto || '').trim() || null;
+  const banco = String(body.banco || '').trim() || null;
   const dataPagamento = body.data_pagamento && String(body.data_pagamento).trim() || null;
   const status = String(body.status || 'PENDENTE').toUpperCase();
   const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
@@ -676,7 +679,7 @@ export function parseCriarReceitaInput(body = {}) {
   if (dataPagamento && !/^\d{4}-\d{2}-\d{2}$/.test(dataPagamento)) errors.push('data_pagamento deve estar no formato YYYY-MM-DD');
   if (errors.length > 0) return { ok: false, error: errors.join('; ') };
 
-  return { ok: true, data: { fornecedor, descricao, empresa, valor: Math.round(valor * 100) / 100, vencimento, contaContabil: (contaContabil !== undefined && contaContabil !== null && contaContabil !== '') ? String(contaContabil).trim() : null, numeroBoleto, dataPagamento, status: status === 'PAGO' ? 'PAGO' : 'PENDENTE', confirmacao, codigoConfirmacao } };
+  return { ok: true, data: { fornecedor, descricao, empresa, valor: Math.round(valor * 100) / 100, vencimento, contaContabil: (contaContabil !== undefined && contaContabil !== null && contaContabil !== '') ? String(contaContabil).trim() : null, numeroBoleto, banco, dataPagamento, status: status === 'PAGO' ? 'PAGO' : 'PENDENTE', confirmacao, codigoConfirmacao } };
 }
 
 export async function handleMuseCriarReceita(req, res) {
@@ -748,9 +751,9 @@ export async function handleMuseCriarReceita(req, res) {
     const paidAt = d.status === 'PAGO' ? sql`NOW()` : null;
 
     const rows = await sql`
-      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, tipo, conta_contabil_id, numero_boleto, created_by, paid_at)
-      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ${pagamento || null}, ROUND(${d.valor}::numeric, 2), ${d.status}, 'RECEITA', ${contaContabilId}, ${d.numeroBoleto}, 'muse', ${paidAt})
-      RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, conta_contabil_id, numero_boleto, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
+      INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, pagamento, valor, status, tipo, conta_contabil_id, numero_boleto, banco, created_by, paid_at)
+      VALUES (${uid}, ${d.fornecedor}, ${d.descricao}, ${empresa}, ${d.vencimento}, ${pagamento || null}, ROUND(${d.valor}::numeric, 2), ${d.status}, 'RECEITA', ${contaContabilId}, ${d.numeroBoleto}, ${d.banco}, 'muse', ${paidAt})
+      RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, conta_contabil_id, numero_boleto, banco, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
     `;
 
     try {
