@@ -1987,10 +1987,25 @@ async function executeAgentTool(call, uid, role, artifacts, userMessage = '', ct
 
   if (name === 'criar_fornecedor') {
     if (!isAdmin) return { ok: false, error: 'Apenas administradores podem cadastrar fornecedores.' };
-    const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const autorizou = /\b(pode criar|pode cadastrar|cadastra|cadastrar|cria|criar|sim|confirma|confirmo|confirmado|autorizo|autorizado|ok)\b/.test(normMsg)
-      && !/^(nao|não|cancela)\b/.test(normMsg);
+    const normMsg = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const isRefusal = /^(nao|cancela|cancelar|espera|deixa|para)\b/.test(normMsg) || /\b(nao cadastra|nao cria|nao quero)\b/.test(normMsg);
+    const isQuery = normMsg.includes('?') || /^(qual|quais|quanto|como|onde|quando|cade|mostra|lista)\b/.test(normMsg);
+    const hasConfirmWord = /\b(pode|pode ir|pode criar|pode cadastrar|cadastra|cadastrar|cria|criar|sim|confirma|confirmo|confirmado|autorizo|autorizado|ok|beleza|blz|manda|vai|bora|segue|fechado|isso|certo|lanca|lancar|registra|registrar|faz|fazer)\b/.test(normMsg);
+    const recentUserAuthorized = Array.isArray(ctx?.history) && ctx.history
+      .filter((h) => h?.role === 'user')
+      .slice(-4)
+      .some((h) => {
+        const hn = String(h.text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        return /\b(cadastra|cadastrar|cria|criar|autorizo|pode cadastrar|pode criar)\b/.test(hn);
+      });
+    const pendingConfirm = pendingAction?.action === 'criar_fornecedor' && normMsg.length > 0 && normMsg.length <= 50 && !isQuery;
+    const autorizou = !isRefusal && (hasConfirmWord || (recentUserAuthorized && !isQuery) || pendingConfirm);
     if (!autorizou) {
+      await savePendingAction(chatId, {
+        action: 'criar_fornecedor',
+        nome: String(args.nome || '').trim(),
+        ...(pendingAction?.session_id ? { session_id: pendingAction.session_id } : {}),
+      });
       return {
         ok: false,
         blocked_by_guard: true,
@@ -2230,7 +2245,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
 
   // Ação pendente da conversa (Telegram): mantém o lançamento em andamento entre mensagens
   const pendingAction = chatId ? await loadPendingAction(chatId) : null;
-  const toolContext = { chatId, pendingAction };
+  const toolContext = { chatId, pendingAction, history };
   const deepseekKey = String(process.env.DEEPSEEK_API_KEY || '').trim();
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
 
