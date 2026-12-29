@@ -2387,6 +2387,7 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   const artifacts = { pdf: null };
   let effectiveUserMessage = cleanQuestion;
   let audioTranscript = '';
+  let imageOcrText = '';
 
   // Áudio: transcreve ANTES do loop de ferramentas para o guard de escrita enxergar o
   // pedido falado (no caminho multimodal do Gemini o cleanQuestion fica vazio em mensagens de voz).
@@ -2409,10 +2410,43 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
       console.warn('[ai-assistant] Falha ao transcrever áudio (seguindo multimodal):', trErr?.message || trErr);
     }
   }
+
+  // Imagem/Print (extrato, boleto, comprovante): faz OCR leve e rápido (~2–4s, sem snapshot/ferramentas)
+  // no Gemini e entrega o texto estruturado direto para o DeepSeek V3 raciocinar e executar ferramentas!
+  if (media?.dataBase64 && String(media.mimeType || '').startsWith('image/') && ai && deepseekKey) {
+    const ocrModels = [...new Set([process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-lite-latest'].filter(Boolean))];
+    for (const ocrModel of ocrModels) {
+      if (isOverDeadline()) break;
+      try {
+        const ocrResp = await generateWithTimeout(
+          ocrModel,
+          [
+            {
+              text: 'Extraia FIELMENTE todo o texto e os dados financeiros visíveis nesta imagem (extrato bancário, boleto, nota fiscal ou comprovante Pix), preservando a ORDEM EXATA das linhas de cima para baixo, datas, horários, fornecedores/pagadores, valores com sinal D/C ou -/+, banco/conta, número do documento/nota fiscal/UC e saldo. Retorne apenas os dados extraídos, sem comentários.',
+            },
+            { inlineData: { mimeType: media.mimeType, data: media.dataBase64 } },
+          ],
+          { temperature: 0, thinkingConfig: { thinkingBudget: 0 } },
+          remainingBudget(12000)
+        );
+        const extracted = String(ocrResp?.text || '').trim();
+        if (extracted.length >= 20) {
+          imageOcrText = extracted;
+          break;
+        }
+      } catch (ocrErr) {
+        console.warn(`[ai-assistant] OCR imagem falhou em ${ocrModel}:`, ocrErr?.message || ocrErr);
+      }
+    }
+  }
+
   const effectivePrompt = [
     prompt,
     hasUsablePdfText
       ? `\n\n<conteudo_pdf_extraido arquivo="${media.fileName || 'documento.pdf'}">\n${extractedPdfText}\n</conteudo_pdf_extraido>\nATENÇÃO: O texto completo do PDF foi extraído acima. Leia todos os dados reais do documento (Beneficiário/Fornecedor, Pagador/Aluno/Descrição, Valor, Vencimento, Número do Documento/Nosso Número/Número do Boleto e Linha Digitável) e responda normalmente.`
+      : '',
+    imageOcrText
+      ? `\n\n<conteudo_imagem_extraido arquivo="${media.fileName || 'imagem.jpg'}">\n${imageOcrText}\n</conteudo_imagem_extraido>\nATENÇÃO: Todo o conteúdo visual da imagem/print foi extraído acima na ordem exata de cima para baixo. Use esses dados junto com a legenda do usuário para executar ou propor as ações corretas.`
       : '',
     audioTranscript ? `\n\n<transcricao_audio>\n${audioTranscript}\n</transcricao_audio>` : '',
   ].filter(Boolean).join('');
@@ -2426,9 +2460,8 @@ export async function askCnFinancialAgent({ uid, role = 'user', question = '', h
   };
 
   // ── MOTOR 1 (PRINCIPAL): DeepSeek V3 (deepseek-chat) — raciocínio superior, rápido (~2–3s) e preciso ──
-  // PDFs com texto extraído localmente vão direto pro DeepSeek V3 (evita 503/504 do Gemini e responde em ~2s).
-  // Apenas fotos, áudios e PDFs escaneados sem texto precisam ir direto pro Gemini multimodal.
-  const canUseDeepSeek = Boolean(deepseekKey) && (!media?.dataBase64 || hasUsablePdfText);
+  // PDFs com texto extraído, áudios transcritos e imagens com OCR vão direto pro DeepSeek V3!
+  const canUseDeepSeek = Boolean(deepseekKey) && (!media?.dataBase64 || hasUsablePdfText || Boolean(audioTranscript) || Boolean(imageOcrText));
   if (canUseDeepSeek) {
     try {
       const baseDsModel = process.env.DEEPSEEK_MODEL || 'deepseek-chat';

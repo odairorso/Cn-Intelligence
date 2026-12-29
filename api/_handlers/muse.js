@@ -436,6 +436,9 @@ export function parseBaixaInput(body = {}) {
   const banco = String(body.banco || '').trim() || null;
   const dataPagamento = body.data_pagamento && String(body.data_pagamento).trim() || null;
   const juros = body.juros !== undefined ? Number(body.juros) : 0;
+  const ordemExtrato = body.ordem_extrato !== undefined && body.ordem_extrato !== null && body.ordem_extrato !== ''
+    ? Number.parseInt(body.ordem_extrato, 10)
+    : null;
   const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
   const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
 
@@ -443,9 +446,10 @@ export function parseBaixaInput(body = {}) {
   if (!banco) errors.push('banco é obrigatório');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPagamento || '')) errors.push('data_pagamento deve estar no formato YYYY-MM-DD');
   if (!id && (!fornecedor || !valor || !vencimento)) errors.push('informe id, ou fornecedor + valor + vencimento para localizar o lançamento');
+  if (ordemExtrato !== null && (!Number.isInteger(ordemExtrato) || ordemExtrato < 1)) errors.push('ordem_extrato deve ser um inteiro >= 1');
   if (errors.length > 0) return { ok: false, error: errors.join('; ') };
 
-  return { ok: true, data: { id, fornecedor, valor, vencimento, banco, dataPagamento, juros: Number.isFinite(juros) ? juros : 0, confirmacao, codigoConfirmacao } };
+  return { ok: true, data: { id, fornecedor, valor, vencimento, banco, dataPagamento, juros: Number.isFinite(juros) ? juros : 0, ordemExtrato, confirmacao, codigoConfirmacao } };
 }
 
 export async function handleMuseBaixaLancamento(req, res) {
@@ -501,9 +505,11 @@ export async function handleMuseBaixaLancamento(req, res) {
     const updated = await sql`
       UPDATE transactions
       SET status = 'PAGO', pagamento = ${d.dataPagamento}, banco = ${d.banco},
-          juros = ${d.juros}, paid_at = NOW(), updated_at = NOW(), updated_by = ${uid}
+          juros = ${d.juros},
+          ordem_extrato = COALESCE(${d.ordemExtrato}, ordem_extrato),
+          paid_at = NOW(), updated_at = NOW(), updated_by = ${uid}
       WHERE id = ${target.id}
-      RETURNING id, fornecedor, descricao, empresa, valor, status, banco, juros, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
+      RETURNING id, fornecedor, descricao, empresa, valor, status, banco, juros, ordem_extrato, TO_CHAR(pagamento, 'DD/MM/YYYY') AS pagamento
     `;
 
     try {
@@ -538,6 +544,9 @@ export function parseEditarInput(body = {}) {
   const novoNumeroBoleto = rawNumeroBoleto !== undefined && rawNumeroBoleto !== null && String(rawNumeroBoleto).trim() !== ''
     ? String(rawNumeroBoleto).trim().slice(0, 120)
     : null;
+  const ordemExtrato = body.ordem_extrato !== undefined && body.ordem_extrato !== null && body.ordem_extrato !== ''
+    ? Number.parseInt(body.ordem_extrato, 10)
+    : null;
   const confirmacao = body.confirmacao === true || body.confirmacao === 'true' || body.confirmacao === '1';
   const codigoConfirmacao = String(body.codigo_confirmacao || '').trim() || null;
 
@@ -545,9 +554,10 @@ export function parseEditarInput(body = {}) {
   if (!id && (!fornecedor || !valorAtual || !vencimento)) errors.push('informe id, ou fornecedor + valor_atual + vencimento para localizar');
   if (novoValor !== null && (!Number.isFinite(novoValor) || novoValor <= 0)) errors.push('novo_valor deve ser positivo');
   if (novoVencimento && !/^\d{4}-\d{2}-\d{2}$/.test(novoVencimento)) errors.push('novo_vencimento deve estar no formato YYYY-MM-DD');
+  if (ordemExtrato !== null && (!Number.isInteger(ordemExtrato) || ordemExtrato < 1)) errors.push('ordem_extrato deve ser um inteiro >= 1');
   if (errors.length > 0) return { ok: false, error: errors.join('; ') };
 
-  return { ok: true, data: { id, fornecedor, valorAtual, vencimento, novaEmpresa, novoValor, novoVencimento, novaDescricao, novaContaContabil, novoNumeroBoleto, confirmacao, codigoConfirmacao } };
+  return { ok: true, data: { id, fornecedor, valorAtual, vencimento, novaEmpresa, novoValor, novoVencimento, novaDescricao, novaContaContabil, novoNumeroBoleto, ordemExtrato, confirmacao, codigoConfirmacao } };
 }
 
 export async function handleMuseEditarLancamento(req, res) {
@@ -595,6 +605,7 @@ export async function handleMuseEditarLancamento(req, res) {
     if (d.novaDescricao) fields.push(sql`descricao = ${d.novaDescricao.slice(0, 300)}`);
     if (d.novaContaContabil) fields.push(sql`conta_contabil_id = ${contaContabilId}`);
     if (d.novoNumeroBoleto) fields.push(sql`numero_boleto = ${d.novoNumeroBoleto}`);
+    if (d.ordemExtrato !== null) fields.push(sql`ordem_extrato = ${d.ordemExtrato}`);
     if (fields.length === 0) return res.status(400).json({ error: 'Nenhum campo válido informado para edição.' });
 
     if (!d.confirmacao) {
