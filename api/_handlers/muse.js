@@ -769,228 +769,71 @@ export async function handleMuseCriarReceita(req, res) {
   }
 }
 
-// ─── POST /api?route=muse-importar-ofx ──────────────────────────────────────
-// Importa extrato OFX e lança todas as transações.
-// Detecta transferências entre contas e lança os dois lados (saída + entrada).
-
-// Parsea conteúdo OFX e extrai transações
-function parseOFX(ofxContent) {
-  const transactions = [];
-  
-  // Extrai todas as tags STMTTRN
-  const stmtTrnRegex = /<STMTTRN>([\s\S]*?)<\/STMTTRN>/g;
-  let match;
-  
-  while ((match = stmtTrnRegex.exec(ofxContent)) !== null) {
-    const trnContent = match[1];
-    
-    // Extrai cada campo
-    const getTag = (tag) => {
-      const tagRegex = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`);
-      const tagMatch = trnContent.match(tagRegex);
-      return tagMatch ? tagMatch[1].trim() : null;
-    };
-    
-    const trntype = getTag('TRNTYPE');
-    const dtposted = getTag('DTPOSTED');
-    const trnamt = getTag('TRNAMT');
-    const fitid = getTag('FITID');
-    const name = getTag('NAME');
-    const memo = getTag('MEMO');
-    const checknum = getTag('CHECKNUM');
-    
-    if (!dtposted || !trnamt) continue;
-    
-    // Converte data (formato: 20261201000000[-3:BRT] ou 20261201)
-    const dateStr = dtposted.split('[')[0]; // Remove timezone
-    const year = dateStr.substring(0, 4);
-    const month = dateStr.substring(4, 6);
-    const day = dateStr.substring(6, 8);
-    const dataISO = `${year}-${month}-${day}`;
-    
-    // Converte valor
-    const valor = Math.abs(parseFloat(trnamt));
-    if (!Number.isFinite(valor) || valor <= 0) continue;
-    
-    transactions.push({
-      data: dataISO,
-      valor,
-      tipo: trntype === 'DEBIT' ? 'DESPESA' : 'RECEITA',
-      nome: name || '',
-      memo: memo || '',
-      fitid: fitid || '',
-      checknum: checknum || '',
-    });
-  }
-  
-  return transactions;
-}
-
-// Identifica transferências entre contas do mesmo extrato
-function identificarTransferencias(transactions) {
-  const transfers = [];
-  const remaining = [...transactions];
-  
-  // Procura pares de valores iguais (saída e entrada no mesmo dia ou próximos)
-  for (let i = 0; i < remaining.length; i++) {
-    const tx = remaining[i];
-    if (tx.tipo !== 'DESPESA') continue;
-    
-    // Procura uma entrada correspondente
-    for (let j = 0; j < remaining.length; j++) {
-      if (i === j) continue;
-      const other = remaining[j];
-      if (other.tipo !== 'RECEITA') continue;
-      
-      // Mesmo valor (tolerância de R$ 0,01)
-      if (Math.abs(tx.valor - other.valor) <= 0.01) {
-        // Mesmo dia ou dias próximos (tolerância de 2 dias)
-        const dateDiff = Math.abs(new Date(tx.data) - new Date(other.data)) / (1000 * 60 * 60 * 24);
-        if (dateDiff <= 2) {
-          transfers.push({
-            saida: tx,
-            entrada: other,
-            valor: tx.valor,
-            data: tx.data,
-          });
-          
-          // Remove os dois da lista para não duplicar
-          remaining.splice(Math.max(i, j), 1);
-          remaining.splice(Math.min(i, j), 1);
-          i--; // Ajusta índice após remoção
-          break;
-        }
-      }
-    }
-  }
-  
-  return { transfers, remaining };
-}
-
-// POST /api?route=muse-importar-ofx
-// Corpo JSON: { ofx: string, banco: string, empresa: string }
-export async function handleMuseImportarOFX(req, res) {
+// ─── GET /api?route=muse-banco-extrato ──────────────────────────────────────
+// Devolve lançamentos pagos de um banco, na ordem do extrato (data de pagamento).
+// Query params: banco (obrigatório), mes (opcional, 1-12), ano (opcional, YYYY)
+export async function handleMuseBancoExtrato(req, res) {
   const uid = req.authUid;
   if (!uid) return res.status(401).json({ error: 'Autenticação necessária.' });
-  
-  const ofxContent = String(req.body?.ofx || '').trim();
-  const banco = String(req.body?.banco || '').trim();
-  const empresa = String(req.body?.empresa || '').trim();
-  
-  if (!ofxContent) {
-    return res.status(400).json({ error: 'Conteúdo OFX é obrigatório (campo "ofx").' });
-  }
-  
+
+  const banco = String(req.query.banco || '').trim();
   if (!banco) {
-    return res.status(400).json({ error: 'Banco é obrigatório (campo "banco").' });
+    return res.status(400).json({ error: 'Parâmetro "banco" é obrigatório.' });
   }
-  
-  if (!empresa) {
-    return res.status(400).json({ error: 'Empresa é obrigatória (campo "empresa").' });
-  }
-  
+
+  const mes = req.query.mes ? String(req.query.mes).trim() : null;
+  const ano = req.query.ano ? String(req.query.ano).trim() : null;
+
   try {
-    // Resolve banco e empresa
+    // Resolve nome do banco
     const bancoRes = await resolveBankNameMuse(banco, uid);
     if (!bancoRes) {
       return res.status(400).json({ error: 'Banco não encontrado.', banco_informado: banco });
     }
-    
-    const empresaRes = await resolveEmpresa(empresa, sql`uid = ${uid}`);
-    if (!empresaRes) {
-      return res.status(400).json({ error: 'Empresa não encontrada.', empresa_informada: empresa });
+
+    // Monta filtro de data se informado
+    let dataFilter = sql``;
+    if (ano && mes) {
+      const anoNum = parseInt(ano, 10);
+      const mesNum = parseInt(mes, 10);
+      if (Number.isFinite(anoNum) && Number.isFinite(mesNum) && mesNum >= 1 && mesNum <= 12) {
+        dataFilter = sql`AND EXTRACT(YEAR FROM t.pagamento) = ${anoNum} AND EXTRACT(MONTH FROM t.pagamento) = ${mesNum}`;
+      }
+    } else if (ano) {
+      const anoNum = parseInt(ano, 10);
+      if (Number.isFinite(anoNum)) {
+        dataFilter = sql`AND EXTRACT(YEAR FROM t.pagamento) = ${anoNum}`;
+      }
     }
-    
-    // Parsea o OFX
-    const transactions = parseOFX(ofxContent);
-    if (transactions.length === 0) {
-      return res.status(400).json({ error: 'Nenhuma transação encontrada no OFX.' });
-    }
-    
-    // Identifica transferências
-    const { transfers, remaining } = identificarTransferencias(transactions);
-    
-    // Prepara lançamentos
-    const lancamentos = [];
-    
-    // Adiciona transferências (dois lados)
-    for (const transfer of transfers) {
-      lancamentos.push({
-        data: transfer.data,
-        valor: transfer.valor,
-        tipo: 'TRANSFERENCIA',
-        fornecedor: 'Transferência interna',
-        descricao: `${transfer.saida.memo || transfer.saida.nome} - saída`,
-        status: 'PAGO',
-        banco: bancoRes,
-        empresa: empresaRes,
-      });
-      
-      lancamentos.push({
-        data: transfer.entrada.data,
-        valor: transfer.valor,
-        tipo: 'TRANSFERENCIA',
-        fornecedor: 'Transferência interna',
-        descricao: `${transfer.entrada.memo || transfer.entrada.nome} - entrada`,
-        status: 'PAGO',
-        banco: bancoRes,
-        empresa: empresaRes,
-      });
-    }
-    
-    // Adiciona transações restantes
-    for (const tx of remaining) {
-      lancamentos.push({
-        data: tx.data,
-        valor: tx.valor,
-        tipo: tx.tipo,
-        fornecedor: tx.nome || 'NÃO INFORMADO',
-        descricao: tx.memo || tx.nome || 'Lançamento importado',
-        status: 'PAGO',
-        banco: bancoRes,
-        empresa: empresaRes,
-      });
-    }
-    
-    // Ordena por data (para manter ordem do extrato)
-    lancamentos.sort((a, b) => a.data.localeCompare(b.data));
-    
-    // Grava no banco
-    const inseridos = [];
-    for (const lanc of lancamentos) {
-      const rows = await sql`
-        INSERT INTO transactions (uid, fornecedor, descricao, empresa, vencimento, valor, status, tipo, banco, pagamento, created_by, paid_at)
-        VALUES (${uid}, ${lanc.fornecedor}, ${lanc.descricao}, ${lanc.empresa}, ${lanc.data}, ROUND(${lanc.valor}::numeric, 2), ${lanc.status}, ${lanc.tipo}, ${lanc.banco}, ${lanc.data}, 'muse', NOW())
-        RETURNING id, fornecedor, descricao, empresa, valor, status, tipo, banco, TO_CHAR(vencimento, 'DD/MM/YYYY') AS vencimento
-      `;
-      inseridos.push(rows[0]);
-    }
-    
-    // Auditoria
-    try {
-      await sql`
-        INSERT INTO audit_logs (user_uid, action, tabela, record_id, dados_antigos, dados_novos)
-        VALUES (${uid}, 'MUSE_IMPORTAR_OFX', 'transactions', 'bulk', NULL, ${JSON.stringify({ total: inseridos.length, transferencias: transfers.length, banco: bancoRes, empresa: empresaRes })})
-      `;
-    } catch (auditErr) {
-      console.warn('[muse-importar-ofx] falha ao registrar auditoria:', auditErr?.message || auditErr);
-    }
-    
-    return res.status(201).json({
+
+    const rows = await sql`
+      SELECT
+        t.id,
+        TO_CHAR(t.pagamento, 'YYYY-MM-DD') AS pagamento,
+        t.fornecedor,
+        t.descricao,
+        t.empresa,
+        t.tipo,
+        t.valor::numeric AS valor
+      FROM transactions t
+      WHERE t.uid = ${uid}
+        AND t.deleted_at IS NULL
+        AND t.status = 'PAGO'
+        AND t.pagamento IS NOT NULL
+        AND regexp_replace(upper(coalesce(t.banco, '')), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(coalesce(${bancoRes}, '')), '[^A-Z0-9]', '', 'g')
+        ${dataFilter}
+      ORDER BY t.pagamento ASC, t.paid_at ASC, t.id ASC
+    `;
+
+    return res.json({
       ok: true,
-      resumo: {
-        total_lancamentos: inseridos.length,
-        transferencias_detectadas: transfers.length,
-        transacoes_normais: remaining.length,
-        banco: bancoRes,
-        empresa: empresaRes,
-      },
-      lancamentos: inseridos,
+      banco: bancoRes,
+      total: rows.length,
+      lancamentos: rows,
     });
-    
   } catch (e) {
-    console.error('[muse-importar-ofx] erro:', e?.message || e);
-    return res.status(500).json({ error: 'Erro ao importar OFX.', detalhe: e?.message || String(e) });
+    console.error('[muse-banco-extrato] erro:', e?.message || e);
+    return res.status(500).json({ error: 'Erro ao consultar extrato do banco.' });
   }
 }
 

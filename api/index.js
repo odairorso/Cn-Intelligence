@@ -82,8 +82,8 @@ export default async function handler(req, res) {
   const { route, id } = req.query;
 
   // ── API do Muse (token próprio MUSE_API_TOKEN) ─────────────────────────────
-  const museWriteRoutes = new Set(['muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-importar-ofx', 'muse-criar-receita', 'muse-excluir-lancamento']);
-  const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis']);
+  const museWriteRoutes = new Set(['muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-criar-receita', 'muse-excluir-lancamento']);
+  const museReadRoutes = new Set(['muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-banco-extrato']);
   if (museReadRoutes.has(route) || museWriteRoutes.has(route)) {
     const museToken = process.env.MUSE_API_TOKEN;
     if (!museToken) {
@@ -349,7 +349,7 @@ export default async function handler(req, res) {
   }
 
   // ── Verificação de Token (OBRIGATÓRIA para todas as rotas exceto login e cadastros) ──
-  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-importar-ofx', 'muse-criar-receita', 'muse-excluir-lancamento']);
+  const publicRoutes = new Set(['health', 'folha-push', 'telegram-webhook', 'telegram-daily-summary', 'muse-lancamentos', 'muse-saldos', 'muse-contas-contabeis', 'muse-criar-lancamento', 'muse-baixar-lancamento', 'muse-editar-lancamento', 'muse-transferencia-bancos', 'muse-banco-extrato', 'muse-criar-receita', 'muse-excluir-lancamento']);
   if (!publicRoutes.has(route)) {
     let authorized = false;
     authMiddleware(req, res, () => {
@@ -437,7 +437,7 @@ export default async function handler(req, res) {
         case 'muse-baixar-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseBaixaLancamento(req, res); }
         case 'muse-editar-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseEditarLancamento(req, res); }
         case 'muse-transferencia-bancos': { const m = await import('./_handlers/muse.js'); return m.handleMuseTransferenciaBancos(req, res); }
-        case 'muse-importar-ofx': { const m = await import('./_handlers/muse.js'); return m.handleMuseImportarOFX(req, res); }
+        case 'muse-banco-extrato': { const m = await import('./_handlers/muse.js'); return m.handleMuseBancoExtrato(req, res); }
         case 'muse-criar-receita': { const m = await import('./_handlers/muse.js'); return m.handleMuseCriarReceita(req, res); }
         case 'muse-excluir-lancamento': { const m = await import('./_handlers/muse.js'); return m.handleMuseExcluirLancamento(req, res); }
         case 'telegram-webhook': { const m = await import('./_handlers/telegram.js'); return m.handleTelegramWebhook(req, res); }
