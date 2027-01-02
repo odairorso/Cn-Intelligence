@@ -612,11 +612,10 @@ export async function handleTelegramDailySummary(req, res) {
   // Autorização: Vercel Cron (Authorization: Bearer CRON_SECRET) ou ?secret=TELEGRAM_WEBHOOK_SECRET
   const authHeader = String(req.headers.authorization || '');
   const querySecret = String(req.query.secret || '');
-  const isVercelCron = Boolean(req.headers['x-vercel-cron']);
   const validCronAuth = cronSecret && safeEqual(authHeader, `Bearer ${cronSecret}`);
   const validQuerySecret = webhookSecret && safeEqual(querySecret, webhookSecret);
 
-  if (!validCronAuth && !validQuerySecret && !(isVercelCron && !cronSecret)) {
+  if (!validCronAuth && !validQuerySecret) {
     return res.status(403).json({ error: 'Não autorizado para disparar resumo diário.' });
   }
 
@@ -804,11 +803,10 @@ export async function handleTelegramWeeklySummary(req, res) {
 
   const authHeader = String(req.headers.authorization || '');
   const querySecret = String(req.query.secret || '');
-  const isVercelCron = Boolean(req.headers['x-vercel-cron']);
   const validCronAuth = cronSecret && safeEqual(authHeader, `Bearer ${cronSecret}`);
   const validQuerySecret = webhookSecret && safeEqual(querySecret, webhookSecret);
 
-  if (!validCronAuth && !validQuerySecret && !(isVercelCron && !cronSecret)) {
+  if (!validCronAuth && !validQuerySecret) {
     return res.status(403).json({ error: 'Não autorizado para disparar resumo semanal.' });
   }
   if (!botToken || !allowedIdsRaw) {
